@@ -130,6 +130,65 @@ class AssembleImages(unittest.TestCase):
         script = args[args.index("-ec") + 1]
         self.assertIn(command.format('"$2"'), script)
 
+    def test_dry_run_overlays_extra_packages_in_order_before_verification(self):
+        device = self.tmp / "opd2413-device.pkg.tar.zst"
+        omarchy = self.tmp / "opd2413-omarchy.pkg.tar.zst"
+        listing = f"{SHARE}/early-firmware-base.list"
+        archive(device, {listing: self.base.pop(listing), "etc/opd2413/cmdline": b"invalid"})
+        archive(omarchy, {"etc/opd2413/cmdline": CMDLINE.encode()})
+        plan = self.preview("--extra-pkg", device, "--extra-pkg", omarchy)
+        self.assertIn("mkinitcpio", plan)
+        self.preview("--extra-pkg", omarchy, "--extra-pkg", device, failure="linux_data")
+
+    def test_overlay_replaces_tablet_config_and_ignores_metadata(self):
+        root = self.tmp / "root"
+        dropins = root / "etc/mkinitcpio.conf.d"
+        dropins.mkdir(parents=True)
+        (dropins / "00-omarchy-hooks.conf").write_text("HOOKS=(base omarchy-splash microcode encrypt)\n")
+        tablet = dropins / "50-opd2413.conf"
+        tablet.write_text("HOOKS+=(opd2413-firmware)\n")
+        metadata = (".PKGINFO", ".BUILDINFO", ".MTREE", ".INSTALL", ".CHANGELOG")
+        files = {f"./{name}": b"ignored" for name in metadata}
+        files[str(tablet.relative_to(root))] = (support.DEVICE / "mkinitcpio/50-opd2413.conf").read_bytes()
+        device = self.tmp / "opd2413-device.pkg.tar.zst"
+        archive(device, files)
+        assembler.overlay_package(root, device)
+        for name in metadata:
+            self.assertFalse((root / name).exists())
+        hooks = subprocess.check_output(
+            ["bash", "-ec", 'for conf in *.conf; do source "$conf"; done; echo "${HOOKS[@]}"'],
+            cwd=dropins, text=True).split()
+        self.assertIn("opd2413-firmware", hooks)
+        self.assertFalse({"encrypt", "omarchy-splash", "microcode"}.intersection(hooks))
+
+    def test_overlay_preserves_executables_and_relative_links(self):
+        root = self.tmp / "root"
+        root.mkdir()
+        device = self.tmp / "opd2413-device.pkg.tar.xz"
+        with tarfile.open(device, "w:xz") as package:
+            helper = tarfile.TarInfo("usr/bin/helper")
+            helper.mode = 0o755
+            package.addfile(helper)
+            link = tarfile.TarInfo("usr/lib/helper")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "../bin/helper"
+            package.addfile(link)
+        assembler.overlay_package(root, device)
+        self.assertEqual((root / "usr/lib/helper").readlink(), Path("../bin/helper"))
+        self.assertEqual((root / "usr/bin/helper").stat().st_mode & 0o777, 0o755)
+
+    def test_overlay_rejects_paths_outside_root(self):
+        root = self.tmp / "root"
+        root.mkdir()
+        (root / "linked").symlink_to("..")
+        device = self.tmp / "opd2413-device.pkg.tar.zst"
+        for name in ("../outside", str(self.tmp / "outside"), "linked/outside"):
+            archive(device, {name: b"bad"})
+            with self.assertRaises(ValueError):
+                assembler.overlay_package(root, device)
+            self.assertFalse((self.tmp / "outside").exists())
+        self.preview("--extra-pkg", self.tmp / "missing.pkg.tar.zst", failure="missing.pkg.tar.zst")
+
     def test_refuses_missing_early_firmware_and_lists(self):
         del self.base[f"{FW}/topology.x"]
         self.preview(failure="missing early firmware: topology.x")

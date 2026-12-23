@@ -52,6 +52,7 @@ AI 代理在执行任何写设备的命令（`fastboot flash` / `erase`、`dd`�
 3. **`IgnorePkg` 屏蔽通用内核**，如 `linux-aarch64` 和 `linux-omarchy`。设备内核只由 `[opd2413]` 提供。
 4. **`NoExtract` 必须包含**：
    ```ini
+   NoExtract = etc/mkinitcpio.conf.d/00-omarchy-hooks.conf
    NoExtract = etc/mkinitcpio.conf.d/omarchy_hooks.conf
    NoExtract = etc/mkinitcpio.conf.d/thunderbolt_module.conf
    ```

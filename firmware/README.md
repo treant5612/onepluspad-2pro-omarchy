@@ -72,4 +72,6 @@
   --firmware-pkg out/opd2413-firmware-*.pkg.tar.zst --work ~/work --dry-run
 ```
 
+复用旧基础系统时，可重复指定 `--extra-pkg 路径`，例如 `--extra-pkg out/opd2413-device-1.0.0-2-aarch64.pkg.tar.zst --extra-pkg out/opd2413-omarchy-1.0.0-2-any.pkg.tar.zst`。只使用可信的包。预检和正式组装都会在验证固件、生成 initramfs 前按参数顺序覆盖文件，不运行安装脚本，也不更新 pacman 数据库。若旧系统的 `/etc/pacman.conf` 缺少新规则，首次升级前请在平板上运行 `sudo /usr/lib/opd2413/pacman-guard`。
+
 预检需要 GNU tar、zstd 和 Python 3。正式组装时去掉 `--dry-run`，以 root 运行以保留文件属主，并安装 e2fsprogs 和支持 `--subvol` 的 btrfs-progs。默认在 chroot 中运行 mkinitcpio，跨架构时需注册静态 QEMU 的 AArch64 binfmt 处理器，也可用 `--initrd` 指定已包含早期固件的镜像。结果为 `out/images/` 中的两个镜像和 `SHA256SUMS`。

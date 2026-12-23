@@ -135,12 +135,15 @@ class InitramfsHook(TempDir):
             "module btrfs", "file /usr/lib/firmware/touch.fw",
             "file /usr/lib/firmware/base.mbn.zst", "finished"])
 
-    def test_hook_is_added_once(self):
+    def test_tablet_hooks_replace_desktop_hooks_idempotently(self):
         conf = support.DEVICE / "mkinitcpio/50-opd2413.conf"
         out = subprocess.run(
-            ["bash", "-c", f'HOOKS=(base udev); source {conf}; source {conf}; echo "${{HOOKS[@]}}"'],
+            ["bash", "-c", 'HOOKS=(base udev omarchy-splash microcode encrypt omarchy-restore); '
+             'source "$1"; source "$1"; echo "${HOOKS[@]}"', "bash", conf],
             capture_output=True, text=True, check=True).stdout
-        self.assertEqual(out.split(), ["base", "udev", "opd2413-firmware"])
+        self.assertEqual(out.split(), ["base", "udev", "autodetect", "modconf", "kms", "keyboard",
+                                       "keymap", "consolefont", "block", "filesystems", "fsck",
+                                       "opd2413-firmware"])
 
 
 if __name__ == "__main__":

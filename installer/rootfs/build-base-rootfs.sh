@@ -213,6 +213,7 @@ pacman_rules() {
 	repos=$(sed -n 's/^\[\(.*\)\]$/\1/p' "$ROOT/etc/pacman.conf" | tr '\n' ' ')
 	[[ $repos == 'options opd2413 omarchy core extra alarm ' ]] || return 1
 	for rule in 'IgnorePkg = linux-aarch64 linux-aarch64-headers linux-omarchy' \
+		'NoExtract = etc/mkinitcpio.conf.d/00-omarchy-hooks.conf' \
 		'NoExtract = etc/mkinitcpio.conf.d/omarchy_hooks.conf' \
 		'NoExtract = etc/mkinitcpio.conf.d/thunderbolt_module.conf'; do
 		grep -qxF "$rule" "$ROOT/etc/pacman.conf" || return 1
@@ -227,7 +228,7 @@ units_enabled() {
 }
 check 'package dependencies' in_tools pacman --config /etc/pacman-rootfs.conf --root /rootfs -Dk
 check 'excluded mkinitcpio settings are absent' absent \
-	"$ROOT"/etc/mkinitcpio.conf.d/{omarchy_hooks,thunderbolt_module}.conf
+	"$ROOT"/etc/mkinitcpio.conf.d/{00-omarchy-hooks,omarchy_hooks,thunderbolt_module}.conf
 check 'pacman.conf rules' pacman_rules
 check 'kernel command line' cmp "$repo/packages/opd2413-device/src/etc/cmdline.example" "$ROOT/etc/opd2413/cmdline"
 check 'units enabled' units_enabled

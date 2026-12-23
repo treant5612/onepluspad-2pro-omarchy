@@ -7,7 +7,7 @@
 
 pkgname=opd2413-device
 pkgver=1.0.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Boot publishing, storage protection and hardware glue for the OnePlus Pad 2 Pro'
 arch=(aarch64)
 url='https://github.com/yzddmr6/onepluspad-2pro-macos'

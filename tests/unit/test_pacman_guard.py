@@ -57,6 +57,7 @@ class PacmanGuard(unittest.TestCase):
         self.assertEqual(self.run_guard("--check"), 1)
         self.assertEqual(self.config.read_text(), CLOBBERED)
         for text in ("[opd2413] is not the first", "IgnorePkg lacks linux-omarchy",
+                     "NoExtract lacks etc/mkinitcpio.conf.d/00-omarchy-hooks.conf",
                      "NoExtract lacks etc/mkinitcpio.conf.d/omarchy_hooks.conf"):
             self.assertIn(text, self.err.getvalue())
 
@@ -67,6 +68,7 @@ class PacmanGuard(unittest.TestCase):
         self.assertEqual(headers, ["[options]", "[opd2413]", "[omarchy]", "[core]"])
         options = lines[lines.index("[options]") : lines.index("[opd2413]")]
         self.assertIn("IgnorePkg = linux-aarch64 linux-aarch64-headers linux-omarchy", options)
+        self.assertIn("NoExtract = etc/mkinitcpio.conf.d/00-omarchy-hooks.conf", options)
         self.assertIn("NoExtract = etc/mkinitcpio.conf.d/omarchy_hooks.conf", options)
         self.assertIn("NoExtract = etc/mkinitcpio.conf.d/thunderbolt_module.conf", options)
         self.assertIn("Server = https://example.org/repo", lines)

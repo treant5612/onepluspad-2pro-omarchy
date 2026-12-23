@@ -57,6 +57,7 @@ options = sections["options"]
 assert options["Architecture"] == ["aarch64"]
 assert options["IgnorePkg"] == ["linux-aarch64 linux-aarch64-headers linux-omarchy"]
 assert options["NoExtract"] == [
+    "etc/mkinitcpio.conf.d/00-omarchy-hooks.conf",
     "etc/mkinitcpio.conf.d/omarchy_hooks.conf",
     "etc/mkinitcpio.conf.d/thunderbolt_module.conf",
 ]

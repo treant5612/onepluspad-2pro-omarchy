@@ -108,7 +108,7 @@ A/B 目录保证更新中断时仍有完整的旧版本。它本身不会自动�
 |---|---|
 | 滚动更新引入不兼容版本 | 使用 Omarchy 稳定镜像 |
 | 通用内核替换设备内核 | `[opd2413]` 优先，`IgnorePkg` 屏蔽通用内核 |
-| Omarchy 的 mkinitcpio 配置改变 initramfs | `NoExtract` 排除 `omarchy_hooks.conf` 与 `thunderbolt_module.conf` |
+| Omarchy 的 mkinitcpio 配置改变 initramfs | `NoExtract` 排除 `00-omarchy-hooks.conf`、`omarchy_hooks.conf` 和 `thunderbolt_module.conf`；`50-opd2413.conf` 显式设置平板的 `HOOKS` |
 | `omarchy refresh pacman` 覆盖 `/etc/pacman.conf` | `pre-refresh-pacman` 钩子在升级事务前恢复规则 |
 | 升级后系统异常 | 升级前创建 Btrfs / Snapper 快照 |
 | 内核文件写入中断或读到旧内容 | A/B 目录与 ext4 检查点 |

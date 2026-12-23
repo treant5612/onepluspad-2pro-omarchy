@@ -16,6 +16,7 @@ import sys
 REPO = "opd2413"
 IGNORE_PKG = ("linux-aarch64", "linux-aarch64-headers", "linux-omarchy")
 NO_EXTRACT = (
+    "etc/mkinitcpio.conf.d/00-omarchy-hooks.conf",
     "etc/mkinitcpio.conf.d/omarchy_hooks.conf",
     "etc/mkinitcpio.conf.d/thunderbolt_module.conf",
 )

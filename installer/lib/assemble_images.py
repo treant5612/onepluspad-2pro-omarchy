@@ -17,6 +17,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 REPO = Path(__file__).resolve().parents[2]
@@ -25,6 +26,7 @@ SUBVOLS = {"@home": "home", "@log": "var/log", "@pkg": "var/cache/pacman/pkg",
 IMAGES = ("linux_rootfs.img", "linux_data.img")
 SHARE = "usr/share/opd2413"
 FIRMWARE = "usr/lib/firmware"
+PKG_METADATA = {".PKGINFO", ".BUILDINFO", ".MTREE", ".INSTALL", ".CHANGELOG"}
 
 
 def load_script(name, relative):
@@ -66,6 +68,49 @@ def extract(archive, root, keep_owner):
                 "--xattrs", "--xattrs-include=*"] if keep_owner else
                ["--no-same-owner", "--no-same-permissions"])
     subprocess.run(["tar", "--zstd", *options, "-xf", archive, "-C", root], check=True)
+
+
+@contextmanager
+def package_stream(archive, scratch):
+    if archive.suffix == ".zst":
+        with tempfile.TemporaryFile(dir=scratch) as unpacked:
+            subprocess.run(["zstd", "-dcq", "--", archive], stdout=unpacked, check=True)
+            unpacked.seek(0)
+            yield unpacked
+    else:
+        with archive.open("rb") as source:
+            yield source
+
+
+def overlay_package(root, archive):
+    """Overlay trusted package files without running scripts or importing pacman metadata."""
+    with package_stream(archive, root.parent) as stream, tarfile.open(fileobj=stream) as package:
+        for member in package:
+            name = Path(member.name)
+            if name.is_absolute() or ".." in name.parts:
+                raise ValueError(f"unsafe package path: {name}")
+            if name.parts and name.parts[0] in PKG_METADATA:
+                continue
+            target = inside(root, name)
+            if target != root and target.parent.resolve() != target.parent:
+                raise ValueError(f"linked package parent: {name}")
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            if member.issym():
+                if Path(member.linkname).is_absolute():
+                    raise ValueError(f"absolute package link: {name}")
+                inside(root, name.parent / member.linkname)
+            elif not member.isreg():
+                raise ValueError(f"unsupported package entry: {name}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.unlink(missing_ok=True)
+            if member.issym():
+                target.symlink_to(member.linkname)
+            else:
+                with package.extractfile(member) as source, target.open("xb") as output:
+                    shutil.copyfileobj(source, output)
+                target.chmod(member.mode & 0o777)
 
 
 def firmware_file(root, name):
@@ -320,6 +365,9 @@ def assemble(args, work):
     root = work / "data/@"
     package = work / "package"
     extract(args.base_rootfs, root, keep_owner=not args.dry_run)
+    for archive in args.extra_pkg:
+        overlay_package(root, archive)
+        print(f"Overlaid {archive.name}")
     extract(args.firmware_pkg, package, keep_owner=False)
     release = kernel(root)
     required = merge_firmware(root, package)
@@ -374,6 +422,8 @@ def main():
                                      "root, e2fsprogs and mkfs.btrfs with --subvol support.")
     parser.add_argument("--base-rootfs", type=Path, required=True)
     parser.add_argument("--firmware-pkg", type=Path, required=True)
+    parser.add_argument("--extra-pkg", type=Path, action="append", default=[], metavar="PATH",
+                        help="overlay a trusted local package before initramfs generation (repeatable)")
     parser.add_argument("--out-dir", type=Path, default=REPO / "out/images")
     parser.add_argument("--work", type=Path, default=REPO / "work",
                         help="Linux-native scratch directory (especially on WSL2)")
@@ -393,7 +443,7 @@ def main():
                 raise ValueError("use --work on a Linux filesystem that preserves ownership and modes")
             assemble(args, Path(temp))
     except (OSError, ValueError, KeyError, OverflowError, lzma.LZMAError, subprocess.CalledProcessError,
-            fw.BuildError, boot.StageError) as exc:
+            tarfile.TarError, fw.BuildError, boot.StageError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0
