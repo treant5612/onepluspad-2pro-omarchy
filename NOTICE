@@ -8,10 +8,18 @@ licenses. A file-level SPDX identifier takes precedence over this summary.
 This project is not affiliated with or endorsed by OnePlus, Qualcomm, Apple,
 Omarchy or Arch Linux ARM. Product names are used for identification only.
 
-No third-party source code is included here. The projects below are references
-or build inputs; "Fetched at build time" lists what the PKGBUILDs download.
-Code imported later must keep its original license, copyright notice and
-origin commit; GPL code must not be relicensed as MIT.
+Imported code must keep its original license, copyright notice and origin
+commit. GPL code must not be relicensed as MIT.
+
+
+Included in this repository
+---------------------------
+
+packages/linux-opd2413/0001-ASoC-soc-core-reset-rtd-num_components-after-allocation.patch
+  Mainline Linux, commit d00ba321499c0050872d70c41d86069f1d52c248
+  "ASoC: soc-core: reset rtd->num_components after allocation"
+  Author: Emanuele Ghidoli
+  License: GPL-2.0-or-later, as in sound/soc/soc-core.c
 
 
 Fetched at build time
@@ -23,8 +31,9 @@ works, so their licenses apply to anyone who redistributes the packages.
 
 linux-opd2413, linux-opd2413-headers
   yzddmr6/linux-sm8750, commit e87020348141086978e542fcd9661fbf4359e82a
-  License: GPL-2.0-only WITH Linux-syscall-note; unmodified source, configured
-  with kernel/config/opd2413-arch.config
+  License: GPL-2.0-only WITH Linux-syscall-note
+  Changes: apply the mainline Linux backport d00ba321499c listed above,
+  then configure with kernel/config/opd2413-arch.config
 
 opd2413-audio
   linux-msm/audioreach-topology, commit 993a17dcb672357998a463a73f120064d6c74f4f

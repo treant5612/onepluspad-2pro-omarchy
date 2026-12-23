@@ -77,9 +77,21 @@ class Pkgbuilds(unittest.TestCase):
                 # cmdline.example has to stay a single line of kernel options.
                 if path.suffix in (".md", ".json") or path.name == "cmdline.example":
                     continue
+                # Patches keep the license of the kernel file they change.
+                license_id = "GPL-2.0-" if path.suffix == ".patch" else "MIT"
                 with self.subTest(path.relative_to(REPO)):
                     head = path.read_text().splitlines()[:5]
-                    self.assertTrue(any("SPDX-License-Identifier: MIT" in line for line in head))
+                    self.assertTrue(any(f"SPDX-License-Identifier: {license_id}" in line for line in head))
+
+    def test_kernel_patches(self):
+        package = REPO / "packages/linux-opd2413"
+        values = variables(package, "source")
+        patches = sorted(p.name for p in package.glob("*.patch"))
+        self.assertEqual(sorted(s for s in values["source"] if s.endswith(".patch")), patches)
+        for name in patches:
+            with self.subTest(name):
+                self.assertRegex((package / name).read_text(),
+                                 r"(?m)^Backport of mainline Linux commit [0-9a-f]{40},$")
 
 
 class Units(unittest.TestCase):

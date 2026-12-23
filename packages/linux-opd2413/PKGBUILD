@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: MIT
 # Maintainer: onepluspad-2pro-omarchy contributors
 #
-# This file is MIT; the kernel it builds is GPL-2.0-only.
+# This file is MIT; the kernel it builds is GPL-2.0-only. Patches name their
+# own license and origin.
 # _commit must match kernel/source.json (checked by tests/test-m1.sh).
 
 pkgbase=linux-opd2413
 pkgname=(linux-opd2413 linux-opd2413-headers)
 _commit=e87020348141086978e542fcd9661fbf4359e82a
 pkgver=7.4rc2
-pkgrel=1
+pkgrel=2
 pkgdesc='Linux kernel for the OnePlus Pad 2 Pro (OPD2413)'
 arch=(aarch64)
 url='https://github.com/yzddmr6/linux-sm8750'
@@ -37,11 +38,13 @@ source=(
 	"$_srcname.tar.gz::$url/archive/$_commit.tar.gz"
 	opd2413-arch.config
 	linux-opd2413.preset
+	0001-ASoC-soc-core-reset-rtd-num_components-after-allocation.patch
 )
 sha256sums=(
 	'd8143abfab9b1c54f15e9faaa44f31b7da41dcbe51f5a88b519c86e11fbd55aa'
 	'9c6eb2ddbfb3c1770831e16a102cd4ebdeabf51d09429adc59dc88414078e967'
 	'94c020f1ac6088d1a32658815f748667a12c1667a5d271b2698a0f6f744d05a6'
+	'9381f57abe2b2c32bc26634c2ac9e6173ec328a7520fde67c92b90d1b8dcd41d'
 )
 
 export KBUILD_BUILD_HOST=opd2413
@@ -119,6 +122,11 @@ _check_efi_stub() {
 
 prepare() {
 	cd "$_srcname"
+
+	local file
+	for file in "${source[@]}"; do
+		[[ $file != *.patch ]] || patch -Np1 -i "$srcdir/$file"
+	done
 
 	# The package release is part of the kernel release, so a rebuild never
 	# shares a module directory with the previous one.
