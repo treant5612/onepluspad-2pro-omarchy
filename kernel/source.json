@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "kernel": {
+    "repository": "https://github.com/yzddmr6/linux-sm8750",
+    "commit": "e87020348141086978e542fcd9661fbf4359e82a",
+    "baseline_tag": "v7.4-rc2",
+    "upstream": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+    "license": "GPL-2.0-only",
+    "arch": "arm64",
+    "board_dts": "arch/arm64/boot/dts/qcom/sm8750-erhai.dts",
+    "image": "arch/arm64/boot/Image",
+    "dtb": "arch/arm64/boot/dts/qcom/sm8750-erhai.dtb"
+  },
+  "config": {
+    "base": "arch/arm64/configs/defconfig",
+    "merge_order": "base, upstream_fragments, local_fragments",
+    "upstream_fragments": [
+      "arch/arm64/configs/sm8750-netfilter.config",
+      "arch/arm64/configs/sm8750-peripherals.config",
+      "arch/arm64/configs/sm8750-waydroid.config",
+      "arch/arm64/configs/sm8750-virt.config",
+      "arch/arm64/configs/sm8750-desktop.config",
+      "arch/arm64/configs/erhai-firstboot.config"
+    ],
+    "local_fragments": [
+      "kernel/config/opd2413-arch.config"
+    ]
+  }
+}

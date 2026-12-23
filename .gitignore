@@ -1,0 +1,36 @@
+# Local work and private evidence: never tracked
+.dev/
+private/
+out/
+work/
+cache/
+dl/
+
+# Packages and images
+*.pkg.tar.zst
+*.pkg.tar.zst.sig
+*.img
+*.raw
+*.sparse
+*.iso
+*.zip
+*.tar.zst
+
+# Firmware (split Qualcomm PIL images are .mdt plus .bNN segments)
+*.bin
+*.mbn
+*.fw
+*.elf
+*.mdt
+*.b[0-9][0-9]
+
+# Keys and environment
+*.key
+*.pem
+*.gpg
+.env
+
+# Tooling
+__pycache__/
+*.pyc
+.DS_Store

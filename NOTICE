@@ -1,0 +1,102 @@
+onepluspad-2pro-omarchy
+Copyright (c) 2026 onepluspad-2pro-omarchy contributors
+
+Original code, scripts, packaging and documentation in this repository are
+licensed under the MIT License (see LICENSE). Third-party works keep their own
+licenses. A file-level SPDX identifier takes precedence over this summary.
+
+This project is not affiliated with or endorsed by OnePlus, Qualcomm, Apple,
+Omarchy or Arch Linux ARM. Product names are used for identification only.
+
+As of milestone M0 no third-party source code is included here. The projects
+below are references or build inputs. Code imported later must keep its
+original license, copyright notice and origin commit; GPL code must not be
+relicensed as MIT.
+
+
+Device enablement
+-----------------
+
+yzddmr6/onepluspad-2pro-mainline
+  https://github.com/yzddmr6/onepluspad-2pro-mainline
+  License: GPL-2.0-only (original integration code)
+  Use: device integration, firmware inventory and initramfs reference
+
+yzddmr6/linux-sm8750
+  https://github.com/yzddmr6/linux-sm8750
+  License: GPL-2.0-only (Linux kernel; file-level SPDX identifiers apply)
+  Use: kernel source, pinned in kernel/source.json
+
+yzddmr6/onepluspad-2pro-macos
+  https://github.com/yzddmr6/onepluspad-2pro-macos
+  License: BSD-2-Clause-Patent (original code). Its NOTICE lists parts under
+  other licenses, including GPL-2.0-only, APSL and proprietary firmware; check
+  the SPDX identifier of each file.
+  Use: UniXNU, partition layout, /boot/erhai contract, boot-switch
+
+oodzchen/fedora-opd2413
+  https://github.com/oodzchen/fedora-opd2413
+  License: GPL-2.0-only
+  Use: ufs-guard design, early-firmware packaging and status vocabulary
+
+
+Distribution
+------------
+
+omacom/omarchy
+  https://github.com/omacom/omarchy
+  License: MIT
+  Use: desktop, signed aarch64 packages and the Arch Linux ARM stable mirror
+
+ggalancs/omarchy-arm-utm
+  https://github.com/ggalancs/omarchy-arm-utm
+  License: MIT
+  Use: reference for Omarchy on ARM64
+
+Linux-for-Fydetab-Duo/imagebuild
+  https://github.com/Linux-for-Fydetab-Duo/imagebuild
+  License: no repository-level license was found (checked 2026-12-23).
+  Use: reading reference only. Do not copy code from it without permission.
+
+Arch Linux ARM
+  https://archlinuxarm.org/
+  License: each package keeps its own license
+  Use: base distribution
+
+
+Components and further references
+---------------------------------
+
+Linux kernel
+  https://www.kernel.org/
+  License: GPL-2.0-only WITH Linux-syscall-note; file-level identifiers apply
+
+Mesa, including Freedreno and Turnip
+  https://www.mesa3d.org/
+  License: MIT, with some components under other licenses
+  Use: Adreno 830 OpenGL and Vulkan drivers
+
+AudioReach topology
+  https://github.com/linux-msm/audioreach-topology
+  License: BSD-3-Clause
+  Use: audio topology sources
+
+ROCKNIX
+  https://github.com/ROCKNIX/distribution
+  License: GPL-2.0 for original software; bundled works keep their own
+  licenses, some non-commercial; branding is CC-BY-NC-SA-4.0
+  Use: SM8750 platform reference
+
+
+Proprietary firmware: not redistributed
+---------------------------------------
+
+This repository contains no Qualcomm, OnePlus/OPLUS, Novatek, Awinic or other
+vendor firmware, and grants no rights to any. Firmware is the property of its
+respective owners. Users obtain it locally, from a device or official ROM they
+are entitled to use, or from distribution packages such as linux-firmware
+under those packages' terms.
+
+Do not commit, attach to releases, or otherwise publish extracted firmware,
+packages or disk images containing it, or data unique to a device.
+See firmware/README.md.

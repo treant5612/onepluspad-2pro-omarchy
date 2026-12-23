@@ -1,0 +1,110 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OPD2413 firmware manifest",
+  "description": "Describes firmware that is extracted or fetched locally. It records provenance and hashes, never file contents or device-unique data.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "device", "sources", "files"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema_version": { "const": 1 },
+    "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model", "codename", "soc"],
+      "properties": {
+        "model": { "const": "OPD2413" },
+        "codename": { "const": "erhai" },
+        "soc": { "const": "SM8750P" }
+      }
+    },
+    "sources": {
+      "description": "Inputs, keyed by the id that files refer to.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+      "additionalProperties": { "$ref": "#/definitions/source" }
+    },
+    "files": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "$ref": "#/definitions/file" }
+    }
+  },
+  "definitions": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "relativePath": {
+      "description": "Relative path without empty, '.' or '..' components.",
+      "type": "string",
+      "pattern": "^(?!\\.{1,2}(/|$))[A-Za-z0-9._+-]+(/(?!\\.{1,2}(/|$))[A-Za-z0-9._+-]+)*$"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version"],
+      "properties": {
+        "type": {
+          "description": "stock-ota: official ROM package. device-partition: read-only from the user's own tablet. package: distribution package. git: pinned repository. built: compiled from open source.",
+          "enum": ["stock-ota", "device-partition", "package", "git", "built"]
+        },
+        "version": {
+          "description": "ROM version, package version or commit.",
+          "type": "string",
+          "minLength": 1
+        },
+        "url": { "type": "string", "pattern": "^https://" },
+        "sha256": { "$ref": "#/definitions/sha256" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "git" } } },
+          "then": {
+            "required": ["url"],
+            "properties": { "version": { "pattern": "^[0-9a-f]{40}$" } }
+          }
+        }
+      ]
+    },
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["install", "category", "source", "source_path", "size", "sha256", "initramfs", "license"],
+      "properties": {
+        "install": {
+          "description": "Path below /usr/lib/firmware.",
+          "$ref": "#/definitions/relativePath"
+        },
+        "category": {
+          "enum": ["gpu", "touch", "adsp", "cdsp", "soccp", "audio-amp", "audio-topology", "wifi", "bluetooth", "video", "pen-charger"]
+        },
+        "source": {
+          "description": "Key in sources.",
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]*$"
+        },
+        "source_partition": {
+          "description": "Partition or image holding the file, without slot suffix.",
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "source_path": {
+          "description": "Path inside the source.",
+          "type": "string",
+          "minLength": 1
+        },
+        "size": { "type": "integer", "minimum": 1 },
+        "sha256": { "$ref": "#/definitions/sha256" },
+        "initramfs": {
+          "description": "Whether the file must be in the initramfs.",
+          "type": "boolean"
+        },
+        "license": {
+          "description": "SPDX expression, or LicenseRef-Proprietary for vendor firmware.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}
