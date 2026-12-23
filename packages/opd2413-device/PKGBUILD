@@ -7,7 +7,7 @@
 
 pkgname=opd2413-device
 pkgver=1.0.0
-pkgrel=2
+pkgrel=3
 pkgdesc='Boot publishing, storage protection and hardware glue for the OnePlus Pad 2 Pro'
 arch=(aarch64)
 url='https://github.com/yzddmr6/onepluspad-2pro-macos'
@@ -110,7 +110,7 @@ package() {
 	install -Dm644 -t "$pkgdir/usr/share/libalpm/hooks" "$src"/alpm/*.hook
 
 	# Helpers
-	install -Dm755 -t "$pkgdir/usr/lib/opd2413" "$src"/lib/{ufs-guard,pstore-keep,pacman-guard}
+	install -Dm755 -t "$pkgdir/usr/lib/opd2413" "$src"/lib/{ufs-guard,pstore-keep,pacman-guard,bt-address}
 	install -Dm755 -t "$pkgdir/etc/skel/.config/omarchy/hooks/pre-refresh-pacman.d" \
 		"$src/omarchy/10-opd2413-pacman-guard"
 

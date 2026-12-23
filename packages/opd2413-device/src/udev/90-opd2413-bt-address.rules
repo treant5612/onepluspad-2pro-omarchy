@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# Internal WCN7860 only (UART 898000); USB adapters have their own address.
+# Not limited to "add": systemd reads the property from the latest event.
+ACTION!="remove", SUBSYSTEM=="bluetooth", ENV{DEVTYPE}=="host", DEVPATH=="*/898000.serial/*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="opd2413-bt-address@%k.service"

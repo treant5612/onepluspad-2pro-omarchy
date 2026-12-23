@@ -22,5 +22,14 @@ hl.config({
   },
 })
 
--- No lid binding: Omarchy already binds "switch:on:gpio-keys" and
--- "switch:off:gpio-keys", the name of this tablet's cover switch.
+-- Omarchy binds this switch too: it locks on close and wakes the display on
+-- open. It leaves the panel to the lock screen, which blanks it only after 5 s
+-- without input, and on external power nothing suspends the tablet meanwhile.
+-- Hyprland runs both bindings. No binding for "off": Omarchy checks that the
+-- cover really is open before it lights the panel.
+hl.bind("switch:on:gpio-keys", function()
+  -- dpms applies to every display if the named one is missing or disabled.
+  if hl.get_monitor("DSI-1") then
+    hl.dispatch(hl.dsp.dpms({ action = "disable", monitor = "DSI-1" }))
+  end
+end, { locked = true })

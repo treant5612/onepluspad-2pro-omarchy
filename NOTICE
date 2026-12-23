@@ -62,7 +62,8 @@ Device enablement
 yzddmr6/onepluspad-2pro-mainline
   https://github.com/yzddmr6/onepluspad-2pro-mainline
   License: GPL-2.0-only (original integration code)
-  Use: device integration, firmware inventory and initramfs reference
+  Use: device integration, firmware inventory, initramfs and Bluetooth address
+  reference. The bt-address helper here is an independent MIT work.
 
 yzddmr6/linux-sm8750
   https://github.com/yzddmr6/linux-sm8750

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+# Started by 90-opd2413-bt-address.rules each time the controller appears.
+# No ordering against bluetooth.service: BlueZ picks the controller up when the
+# kernel announces it as configured.
+[Unit]
+Description=Set the Bluetooth address of %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/opd2413/bt-address %i
+TimeoutStartSec=90
+# The management interface needs CAP_NET_ADMIN and the initial network
+# namespace. Block devices are out of reach.
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_BLUETOOTH
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict

@@ -7,7 +7,7 @@
 
 pkgname=opd2413-omarchy
 pkgver=1.0.0
-pkgrel=2
+pkgrel=3
 pkgdesc='Omarchy defaults for the OnePlus Pad 2 Pro'
 arch=(any)
 url='https://github.com/omacom/omarchy'

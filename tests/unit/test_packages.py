@@ -103,6 +103,22 @@ class Units(unittest.TestCase):
         self.assertRegex(unit, r"(?m)^WantedBy=graphical\.target$")
         self.assertRegex(unit, r"(?m)^ExecStart=.*boot-switch clear-attempts")
 
+    def test_bluetooth_address_service_matches_its_rule(self):
+        rule = (support.DEVICE / "udev/90-opd2413-bt-address.rules").read_text()
+        wanted = re.search(r'ENV\{SYSTEMD_WANTS\}\+="([^"]+)"', rule)[1]
+        unit = (support.DEVICE / "systemd" / wanted.replace("%k", "")).read_text()
+        # USB adapters must keep their own address.
+        self.assertIn('DEVPATH=="*/898000.serial/*"', rule)
+        helper = re.search(r"(?m)^ExecStart=/usr/lib/opd2413/(\S+) %i$", unit)[1]
+        self.assertTrue((support.DEVICE / "lib" / helper).is_file())
+        installed = re.search(r"/lib/\{([^}]*)\}", (support.DEVICE.parent / "PKGBUILD").read_text())[1]
+        self.assertIn(helper, installed.split(","))
+        # No access to the partitions of AGENTS.md section 1. Bluetooth sockets
+        # exist only in the initial network namespace.
+        self.assertRegex(unit, r"(?m)^PrivateDevices=yes$")
+        self.assertRegex(unit, r"(?m)^ProtectSystem=strict$")
+        self.assertNotIn("PrivateNetwork", unit)
+
 
 class Manifest(unittest.TestCase):
     def setUp(self):

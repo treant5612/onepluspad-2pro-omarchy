@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Give the internal Bluetooth controller a public address.
+
+The WCN7860 NVM file carries the same address for every tablet and the device
+tree has no local-bd-address. The kernel therefore keeps the controller
+"unconfigured", and BlueZ does not list it, until user space sets an address.
+
+The address comes from /etc/opd2413/bt-address if that file exists. Otherwise
+it is a locally administered one derived from /etc/machine-id: stable, unique
+to this installation, and it does not reveal the machine ID. Nothing is
+written to disk, and no OEM partition is read.
+
+Uses the kernel management interface (include/net/bluetooth/mgmt.h) directly;
+btmgmt is an interactive tool and does not suit a service.
+"""
+
+import argparse
+import ctypes
+import hashlib
+import hmac
+import math
+import os
+from pathlib import Path
+import re
+import socket
+import struct
+import sys
+import time
+
+OVERRIDE = Path("/etc/opd2413/bt-address")
+MACHINE_ID = Path("/etc/machine-id")
+
+BTPROTO_HCI = 1
+CHANNEL_CONTROL = 3
+NO_INDEX = 0xFFFF
+
+READ_INDEX_LIST = 0x0003
+READ_INFO = 0x0004
+READ_UNCONF_INDEX_LIST = 0x0036
+READ_CONFIG_INFO = 0x0037
+SET_PUBLIC_ADDRESS = 0x0039
+PUBLIC_ADDRESS = 0x00000002
+COMMAND_COMPLETE = 0x0001
+COMMAND_STATUS = 0x0002
+INDEX_ADDED = 0x0004
+UNCONF_INDEX_ADDED = 0x001D
+
+
+class Error(Exception):
+    pass
+
+
+def is_device_address(address: bytes) -> bool:
+    """Whether a device may use this address (most significant byte first)."""
+    lap = int.from_bytes(address[3:], "big")
+    return (len(address) == 6 and any(address) and not address[0] & 1
+            # Reserved for inquiries by the Bluetooth core specification.
+            and not 0x9E8B00 <= lap <= 0x9E8B3F)
+
+
+def parse(text: str) -> bytes:
+    text = text.strip()
+    if not re.fullmatch(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}", text):
+        raise Error("not a Bluetooth address")
+    address = bytes.fromhex(text.replace(":", ""))
+    if not is_device_address(address):
+        raise Error("not usable as a device address")
+    return address
+
+
+def derive(machine_id: str) -> bytes:
+    machine_id = machine_id.strip()
+    if not re.fullmatch(r"[0-9a-f]{32}", machine_id) or not int(machine_id, 16):
+        raise Error(f"{MACHINE_ID} is not initialised")
+    for attempt in range(256):
+        digest = hmac.digest(bytes.fromhex(machine_id), b"opd2413 bluetooth %d" % attempt,
+                             hashlib.sha256)
+        # Locally administered, unicast.
+        address = bytes([digest[0] & 0xFC | 0x02]) + digest[1:6]
+        if is_device_address(address):
+            return address
+    raise Error("no usable address")
+
+
+def choose(override: Path = OVERRIDE, machine_id: Path = MACHINE_ID) -> tuple[bytes, Path]:
+    """The address and the file it comes from. A bad override is an error."""
+    try:
+        text = override.read_text(encoding="ascii", errors="replace")
+    except FileNotFoundError:
+        if override.is_symlink():
+            raise Error(f"{override}: broken symbolic link") from None
+        return derive(machine_id.read_text(encoding="ascii", errors="replace")), machine_id
+    try:
+        return parse(text), override
+    except Error as error:
+        raise Error(f"{override}: {error}") from None
+
+
+def is_internal(index: int) -> bool:
+    return "898000.serial" in Path(f"/sys/class/bluetooth/hci{index}").resolve().parts
+
+
+def open_control() -> socket.socket:
+    sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW | socket.SOCK_CLOEXEC, BTPROTO_HCI)
+    # socket.bind() accepts an HCI channel only in recent Python versions.
+    sockaddr = struct.pack("=HHH", socket.AF_BLUETOOTH, NO_INDEX, CHANNEL_CONTROL)
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.bind(sock.fileno(), sockaddr, len(sockaddr)) != 0:
+        code = ctypes.get_errno()
+        sock.close()
+        raise OSError(code, os.strerror(code))
+    return sock
+
+
+class Management:
+    def __init__(self, sock: socket.socket, timeout: float):
+        self.sock = sock
+        self.deadline = time.monotonic() + timeout
+        self.added: set[int] = set()
+
+    def receive(self) -> tuple[int, int, bytes]:
+        """Remember readiness events even when they precede a command reply."""
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        self.sock.settimeout(remaining)
+        packet = self.sock.recv(65536)
+        event, index, length = struct.unpack_from("<HHH", packet)
+        if len(packet) != 6 + length:
+            raise Error("invalid management event length")
+        if event in (INDEX_ADDED, UNCONF_INDEX_ADDED):
+            self.added.add(index)
+        return event, index, packet[6:]
+
+    def wait_for_add(self, index: int) -> None:
+        while index not in self.added:
+            self.receive()
+        self.added.remove(index)
+
+    def command(self, opcode: int, index: int = NO_INDEX, data: bytes = b"") -> tuple[int, bytes]:
+        """Status and return parameters."""
+        self.sock.send(struct.pack("<HHH", opcode, index, len(data)) + data)
+        while True:
+            event, controller, body = self.receive()
+            if controller == index and event in (COMMAND_COMPLETE, COMMAND_STATUS):
+                answered, status = struct.unpack_from("<HB", body)
+                if answered == opcode:
+                    return status, body[3:]
+
+    def lists(self, opcode: int, index: int) -> bool:
+        status, data = self.command(opcode)
+        if status:
+            raise Error(f"management command {opcode:#06x} failed with status {status:#04x}")
+        count, = struct.unpack_from("<H", data)
+        return index in struct.unpack_from(f"<{count}H", data, 2)
+
+    def wait_until_ready(self, index: int) -> bool:
+        """Wait for the end of the firmware setup. True if it is configured.
+
+        The kernel lists a controller only after setup and then sends an event,
+        so it is enough to look again when that index is added.
+        """
+        while True:
+            if self.lists(READ_INDEX_LIST, index):
+                return True
+            if self.lists(READ_UNCONF_INDEX_LIST, index):
+                return False
+            self.wait_for_add(index)
+
+    def address(self, index: int) -> bytes:
+        status, data = self.command(READ_INFO, index)
+        if status:
+            raise Error(f"hci{index} cannot be read, status {status:#04x}")
+        return data[5::-1]
+
+    def set_address(self, index: int, address: bytes) -> bool:
+        """False if the controller already had an address."""
+        if self.wait_until_ready(index):
+            return False
+        status, data = self.command(READ_CONFIG_INFO, index)
+        if status:
+            raise Error(f"hci{index} configuration cannot be read, status {status:#04x}")
+        _, supported, missing = struct.unpack("<HII", data)
+        if not supported & PUBLIC_ADDRESS or missing != PUBLIC_ADDRESS:
+            raise Error(f"hci{index} is not waiting for a public address alone")
+        if not is_internal(index):
+            raise Error(f"hci{index} is not the internal controller")
+        status, data = self.command(SET_PUBLIC_ADDRESS, index, address[::-1])
+        if status:
+            raise Error(f"hci{index} refused the address, status {status:#04x}")
+        if struct.unpack("<I", data)[0]:
+            raise Error(f"hci{index} still requires configuration")
+        # The kernel now runs the setup again and lists it as configured.
+        while not self.lists(READ_INDEX_LIST, index):
+            self.wait_for_add(index)
+        if self.address(index) != address:
+            raise Error(f"hci{index} does not use the address it was given")
+        return True
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
+    parser.add_argument("controller", help="for example hci0")
+    parser.add_argument("--timeout", type=float, default=60, metavar="SECONDS")
+    args = parser.parse_args(argv)
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error("timeout must be a positive finite number")
+    match = re.fullmatch(r"hci([0-9]{1,4})", args.controller)
+    if not match:
+        parser.error("the controller must look like hci0")
+    # The address itself stays out of the journal; bluetoothctl show prints it.
+    try:
+        address, source = choose()
+        with open_control() as sock:
+            changed = Management(sock, args.timeout).set_address(int(match[1]), address)
+    except TimeoutError:
+        print(f"bt-address: {args.controller} was not ready within {args.timeout:g} s", file=sys.stderr)
+        return 1
+    except struct.error:
+        print("bt-address: malformed management response", file=sys.stderr)
+        return 1
+    except (Error, OSError) as error:
+        print(f"bt-address: {error}", file=sys.stderr)
+        return 1
+    if changed:
+        print(f"{args.controller}: public address set from {source}")
+    else:
+        print(f"{args.controller}: already configured, address left as it is")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
