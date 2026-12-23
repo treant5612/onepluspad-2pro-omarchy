@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: MIT
+# Build the [opd2413] packages natively on ARM64 and publish them to the
+# rolling release "repo". Firmware is never built or published here.
+name: Build pacman repository
+
+on:
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: Packages to build (userspace = audio, device and omarchy)
+        type: choice
+        default: userspace
+        options:
+          - all
+          - userspace
+          - linux-opd2413
+          - opd2413-audio
+          - opd2413-device
+          - opd2413-omarchy
+      publish:
+        description: Publish to the rolling release
+        type: boolean
+        default: true
+  push:
+    tags:
+      - 'pkg-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opd2413-repo-publish
+  cancel-in-progress: false
+
+env:
+  REPO_TAG: repo
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    # The kernel with debug information takes hours on a hosted runner.
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            arch-install-scripts gnupg libarchive-tools makepkg pacman-package-manager \
+            python3-jsonschema shellcheck zstd
+
+      - name: Repository checks
+        run: |
+          ./tests/check-repo.sh
+          ./tests/test-m1.sh
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup \
+            /usr/share/swift /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force >/dev/null || true
+          df -h /
+
+      - name: Create the Arch Linux ARM build root
+        run: sudo tools/repo/bootstrap-chroot.sh /opt/alarm
+
+      - name: Build
+        env:
+          # A tag push has no inputs and builds everything.
+          SELECTION: ${{ inputs.packages || 'all' }}
+          OPD2413_REPO_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/repo
+        run: |
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          sudo --preserve-env=OPD2413_REPO_URL,SOURCE_DATE_EPOCH \
+            tools/repo/build-packages.sh /opt/alarm "$PWD/out" "$SELECTION"
+          sudo chown -R "$(id -u):$(id -g)" out
+
+      - name: Verify the packages
+        run: |
+          tools/repo/verify-packages.sh out
+          (cd out && sha256sum -- *.pkg.tar.* | tee -a "$GITHUB_STEP_SUMMARY")
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: out/*.pkg.tar.*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: out
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gnupg libarchive-tools makepkg pacman-package-manager zstd
+
+      - name: Verify again what is about to be published
+        run: tools/repo/verify-packages.sh out
+
+      - name: Import the signing key
+        env:
+          SIGNING_KEY: ${{ secrets.REPO_GPG_KEY }}
+        run: |
+          if [[ -z $SIGNING_KEY ]]; then
+            echo 'REPO_GPG_KEY is not configured: publishing unsigned packages' | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          printf '%s\n' "$SIGNING_KEY" | gpg --batch --import
+          fingerprint=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')
+          [[ -n $fingerprint ]]
+          echo "REPO_GPG_KEY=$fingerprint" >> "$GITHUB_ENV"
+
+      - name: Update the repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/repo/update-repo.sh out

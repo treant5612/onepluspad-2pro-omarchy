@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Warn when the published kernel does not match the modules in this snapshot.
+
+Btrfs snapshots cover /usr/lib/modules but not the ext4 volume UniXNU boots
+from. After a rollback of only one of them, modules such as the keyboard and
+sound drivers no longer load.
+
+Exit status: 0 when they match, 1 when they do not or cannot be compared.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+PKGBASE = "linux-opd2413"
+
+
+def check(boot_root: Path, modules_dir: Path) -> list[str]:
+    """Problems in words; empty when kernel and modules match."""
+    link = boot_root / "erhai"
+    if not link.is_symlink():
+        return [f"{link} is not a symlink: linux_rootfs is not mounted or nothing was published"]
+    slot = os.readlink(link)
+    try:
+        meta = json.loads((boot_root / "erhai.meta.json").read_text(encoding="utf-8"))
+        record = meta["slots"][slot]
+        release = record["kernel_release"]
+        digest = record["sha256"]["vmlinuz"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return [f"erhai.meta.json does not describe the active slot {slot}"]
+
+    installed = sorted(
+        path.parent.name
+        for path in modules_dir.glob("*/pkgbase")
+        if path.read_text(encoding="utf-8").strip() == PKGBASE
+    )
+    if release not in installed:
+        have = ", ".join(installed) or "none"
+        return [f"{slot} boots kernel {release}, but the installed modules are: {have}"]
+    kernel = modules_dir / release / "vmlinuz"
+    if not kernel.is_file():
+        return [f"{kernel} is missing"]
+    if hashlib.sha256(kernel.read_bytes()).hexdigest() != digest:
+        return [f"{slot} and {kernel} are different builds of {release}"]
+    return []
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
+    parser.add_argument("--boot-root", type=Path, default=Path("/boot/erhai-vol/boot"), metavar="DIR")
+    parser.add_argument("--modules-dir", type=Path, default=Path("/usr/lib/modules"), metavar="DIR")
+    parser.add_argument("--hook", choices=("pre", "post"),
+                        help="called from a pacman hook: warn, but always exit 0")
+    args = parser.parse_args(argv)
+    found = check(args.boot_root, args.modules_dir)
+    for problem in found:
+        print(f"warning: {problem}", file=sys.stderr)
+    if found:
+        if args.hook == "pre":
+            print("The snapshot taken now will not match the kernel that boots.", file=sys.stderr)
+        print(
+            "After restoring a snapshot, run opd2413-stage-boot to publish its kernel, or\n"
+            "opd2413-stage-boot --rollback if the other slot is the matching one.",
+            file=sys.stderr,
+        )
+    elif not args.hook:
+        print("the published kernel matches the installed modules")
+    return 1 if found and not args.hook else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

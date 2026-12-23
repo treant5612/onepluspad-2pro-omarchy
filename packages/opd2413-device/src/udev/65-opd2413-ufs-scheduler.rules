@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: MIT
+# One predictable I/O scheduler for the internal UFS; USB disks are not touched.
+ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", DEVPATH=="*/1d84000.ufs/*", ATTR{queue/scheduler}="mq-deadline"

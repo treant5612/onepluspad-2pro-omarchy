@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: MIT
+# Report upstream changes in one tracking issue. Changes nothing else.
+name: Upstream watch
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-watch
+
+env:
+  ISSUE_TITLE: 'Upstream changes'
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare and report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Only an issue opened by this workflow counts: anybody can open one
+          # with the same title.
+          issue=$(gh issue list --state open --app github-actions --limit 100 \
+            --json number,title --jq "map(select(.title == \"$ISSUE_TITLE\"))[0].number // empty")
+          : > previous.md
+          if [[ -n $issue ]]; then
+            gh issue view "$issue" --json body --jq .body > previous.md
+          fi
+
+          status=0
+          tools/repo/watch-upstream.sh previous.md > report.md || status=$?
+          if [[ $status -ne 0 && $status -ne 10 ]]; then
+            exit "$status"
+          fi
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+          # The issue also stores what was seen last, so the first run opens it
+          # even when there is nothing to report.
+          if [[ -z $issue ]]; then
+            gh issue create --title "$ISSUE_TITLE" --body-file report.md
+          elif [[ $status -eq 10 ]]; then
+            gh issue comment "$issue" --body-file report.md
+            gh issue edit "$issue" --body-file report.md
+          else
+            echo 'nothing new'
+          fi

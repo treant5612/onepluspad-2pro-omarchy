@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+# UniXNU counts boot attempts in macos_nvram. Clearing the count says "this
+# system works", so it must not happen before the graphical login has started.
+[Unit]
+Description=Tell UniXNU that Linux has booted to the graphical interface
+Requires=display-manager.service
+After=systemd-user-sessions.service display-manager.service
+ConditionPathExists=/dev/disk/by-partlabel/macos_nvram
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/boot-switch clear-attempts
+RemainAfterExit=yes
+
+[Install]
+WantedBy=graphical.target

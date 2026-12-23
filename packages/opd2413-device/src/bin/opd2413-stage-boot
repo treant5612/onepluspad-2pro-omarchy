@@ -1,0 +1,475 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Publish the installed kernel to the A/B directories UniXNU boots from.
+
+UniXNU reads /boot/erhai/{vmlinuz,initrd.img,dtb,cmdline} on the ext4 partition
+linux_rootfs through a read-only driver that does not replay the journal. A new
+set is written to the inactive directory (erhai.a or erhai.b), the erhai symlink
+is replaced atomically, and the journal is checkpointed. Any failure leaves the
+previous version active.
+
+Exit status: 0 on success, 1 on failure, 2 on wrong usage.
+"""
+
+import argparse
+import datetime
+import errno
+import fcntl
+import gzip
+import hashlib
+import json
+import lzma
+import os
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+
+BOOT_ROOT = Path("/boot/erhai-vol/boot")
+MODULES_DIR = Path("/usr/lib/modules")
+INITRD = Path("/boot/initramfs-linux-opd2413.img")
+CMDLINE = Path("/etc/opd2413/cmdline")
+PKGBASE = "linux-opd2413"
+
+LINK = "erhai"
+SLOTS = ("erhai.a", "erhai.b")
+FILES = ("vmlinuz", "initrd.img", "dtb", "cmdline")
+META = "erhai.meta.json"
+
+# include/uapi/linux/ext4.h: _IOW('f', 43, __u32)
+EXT4_IOC_CHECKPOINT = 0x4004662B
+EXT4_IOC_CHECKPOINT_FLAG_DRY_RUN = 0x4
+
+
+class StageError(Exception):
+    """The boot files or the volume do not meet the UniXNU boot contract."""
+
+
+# --- Validation -------------------------------------------------------------
+
+
+def check_kernel(image: bytes) -> str:
+    """Require an uncompressed arm64 Image with an EFI stub; return its release."""
+    if image[:2] == b"\x1f\x8b":
+        raise StageError("vmlinuz is gzip-compressed; UniXNU needs the plain Image")
+    if len(image) < 64 or image[:2] != b"MZ":
+        raise StageError("vmlinuz has no MZ header (EFI stub missing)")
+    if image[56:60] != b"ARMd":
+        raise StageError("vmlinuz is not a plain arm64 Image (no ARMd magic; EFI_ZBOOT?)")
+    pe = struct.unpack_from("<I", image, 60)[0]
+    if pe + 6 > len(image) or image[pe : pe + 4] != b"PE\0\0":
+        raise StageError("vmlinuz has no PE header")
+    machine = struct.unpack_from("<H", image, pe + 4)[0]
+    if machine != 0xAA64:
+        raise StageError(f"vmlinuz is for PE machine {machine:#x}, not 0xaa64")
+    banner = re.search(rb"Linux version (\d[^\s\0]*) ", image)
+    if not banner:
+        raise StageError("vmlinuz contains no kernel release")
+    return banner.group(1).decode("ascii", "replace")
+
+
+def check_dtb(dtb: bytes) -> None:
+    if len(dtb) < 40 or dtb[:4] != b"\xd0\x0d\xfe\xed":
+        raise StageError("dtb is not a flattened device tree")
+    if struct.unpack_from(">I", dtb, 4)[0] != len(dtb):
+        raise StageError("dtb is truncated")
+    if b"oneplus,erhai\0" not in dtb:
+        raise StageError("dtb is not for oneplus,erhai")
+
+
+def check_cmdline(raw: bytes) -> bytes:
+    """Require one ASCII line that mounts linux_data; return it newline-terminated."""
+    line = raw.rstrip(b"\n")
+    if not line or not re.fullmatch(rb"[\x20-\x7e]+", line):
+        raise StageError("cmdline must be a single line of printable ASCII")
+    words = line.decode("ascii").split()
+    if "root=PARTLABEL=linux_data" not in words:
+        raise StageError("cmdline lacks root=PARTLABEL=linux_data")
+    flags = [w.partition("=")[2].split(",") for w in words if w.startswith("rootflags=")]
+    if len(flags) != 1 or "subvol=@" not in flags[0]:
+        raise StageError("cmdline lacks rootflags=subvol=@")
+    if "rw" not in words:
+        raise StageError("cmdline lacks rw")
+    return line + b"\n"
+
+
+def _skip_cpio(data: bytes) -> int:
+    """Offset behind the uncompressed cpio archives at the start of data."""
+    pos = end = 0
+    while data[pos : pos + 6] in (b"070701", b"070702"):
+        header = data[pos : pos + 110]
+        try:
+            size, name_size = int(header[54:62], 16), int(header[94:102], 16)
+        except ValueError:
+            raise StageError("initrd.img has a damaged cpio header") from None
+        name = data[pos + 110 : pos + 110 + name_size].rstrip(b"\0")
+        pos = (pos + 110 + name_size + 3) & ~3
+        pos = (pos + size + 3) & ~3
+        if pos > len(data):
+            raise StageError("initrd.img is truncated")
+        if name == b"TRAILER!!!":
+            while data[pos : pos + 1] == b"\0":
+                pos += 1
+            end = pos
+    return end
+
+
+def unpack_initrd(data: bytes) -> bytes:
+    """The cpio contents, decompressed. The early archive may be uncompressed."""
+    offset = _skip_cpio(data)
+    early, rest = data[:offset], data[offset:]
+    try:
+        if rest[:2] == b"\x1f\x8b":
+            rest = gzip.decompress(rest)
+        elif rest[:6] == b"\xfd7zXZ\0":
+            rest = lzma.decompress(rest)
+        elif rest[:4] == b"\x28\xb5\x2f\xfd":
+            rest = subprocess.run(
+                ["zstd", "-dcq"], input=rest, stdout=subprocess.PIPE, check=True
+            ).stdout
+        elif rest:
+            raise StageError("initrd.img is neither cpio nor gzip, xz or zstd")
+    except (OSError, EOFError, lzma.LZMAError, subprocess.CalledProcessError) as exc:
+        raise StageError(f"initrd.img cannot be decompressed: {exc}") from exc
+    if not early and not rest:
+        raise StageError("initrd.img is empty")
+    return early + rest
+
+
+def check_initrd(data: bytes, release: str) -> None:
+    """mkinitcpio always creates usr/lib/modules/<release>, even without modules.
+
+    This catches a stale image: when mkinitcpio fails, pacman still runs the
+    hooks that follow it.
+    """
+    if f"lib/modules/{release}".encode() not in unpack_initrd(data):
+        raise StageError(f"initrd.img was not built for kernel {release}")
+
+
+def check_payload(payload: dict[str, bytes]) -> str:
+    """Validate all four files; return the kernel release."""
+    release = check_kernel(payload["vmlinuz"])
+    check_dtb(payload["dtb"])
+    check_cmdline(payload["cmdline"])
+    check_initrd(payload["initrd.img"], release)
+    return release
+
+
+# --- Filesystem -------------------------------------------------------------
+
+
+def fsync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def ext4_checkpoint(path: Path, flags: int = 0) -> None:
+    """Write the journal back so that a reader without journal replay is current."""
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.ioctl(fd, EXT4_IOC_CHECKPOINT, struct.pack("=I", flags))
+    except OSError as exc:
+        hint = ""
+        if exc.errno in (errno.ENOTTY, errno.EOPNOTSUPP, errno.EINVAL):
+            hint = " (not ext4: is linux_rootfs mounted there?)"
+        elif exc.errno == errno.EPERM:
+            hint = " (root is required)"
+        elif exc.errno == errno.ENODEV:
+            hint = " (the filesystem has no journal)"
+        raise StageError(f"EXT4_IOC_CHECKPOINT failed on {path}: {exc.strerror}{hint}") from exc
+    finally:
+        os.close(fd)
+
+
+def write_file(path: Path, data: bytes) -> None:
+    with open(path, "wb") as fp:
+        fp.write(data)
+        fp.flush()
+        os.fchmod(fp.fileno(), 0o644)
+        os.fsync(fp.fileno())
+
+
+def replace_file(path: Path, data: bytes) -> None:
+    tmp = path.with_name(f".{path.name}.tmp")
+    write_file(tmp, data)
+    os.replace(tmp, path)
+
+
+class BootVolume:
+    """The boot directory on linux_rootfs."""
+
+    def __init__(self, root: Path, offline: bool = False):
+        self.root = root
+        self.offline = offline
+        self.link = root / LINK
+
+    def checkpoint(self, flags: int = 0) -> None:
+        if not self.offline:
+            ext4_checkpoint(self.root, flags)
+
+    def __enter__(self) -> "BootVolume":
+        """Lock, and check before anything is changed that a checkpoint is possible."""
+        if not self.root.is_dir():
+            raise StageError(f"{self.root} does not exist: is linux_rootfs mounted?")
+        self.checkpoint(EXT4_IOC_CHECKPOINT_FLAG_DRY_RUN)
+        self._lock = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        fcntl.flock(self._lock, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        os.close(self._lock)
+
+    def active(self) -> str | None:
+        """The slot erhai points to, or None before the first publication."""
+        if not os.path.lexists(self.link):
+            return None
+        if not self.link.is_symlink():
+            raise StageError(f"{self.link} is not a symlink; refusing to replace it")
+        target = os.readlink(self.link)
+        if target not in SLOTS:
+            raise StageError(f"{self.link} points to {target!r}, not to {' or '.join(SLOTS)}")
+        return target
+
+    def inactive(self) -> str:
+        return SLOTS[1] if self.active() == SLOTS[0] else SLOTS[0]
+
+    def read_slot(self, slot: str) -> dict[str, bytes]:
+        payload = {}
+        for name in FILES:
+            path = self.root / slot / name
+            if not path.is_file():
+                raise StageError(f"{path} is missing")
+            payload[name] = path.read_bytes()
+        return payload
+
+    def read_meta(self) -> dict:
+        try:
+            meta = json.loads((self.root / META).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return meta if isinstance(meta, dict) else {}
+
+    def _set_link(self, slot: str | None) -> None:
+        if slot is None:
+            self.link.unlink(missing_ok=True)
+            return
+        tmp = self.root / f".{LINK}.tmp"
+        tmp.unlink(missing_ok=True)
+        os.symlink(slot, tmp)
+        os.replace(tmp, self.link)
+
+    def write_slot(self, slot: str, payload: dict[str, bytes]) -> None:
+        path = self.root / slot
+        if path.is_symlink():
+            raise StageError(f"{path} is a symlink")
+        if path.exists():
+            # After an interrupted switch the link that UniXNU sees may still
+            # point here; settle it before erasing what it points to.
+            self.checkpoint()
+            shutil.rmtree(path)
+        path.mkdir(mode=0o755)
+        for name in FILES:
+            write_file(path / name, payload[name])
+        fsync_dir(path)
+        fsync_dir(self.root)
+        # The new directory must be readable without the journal before the
+        # link can point to it, or power loss could expose a half-written slot.
+        self.checkpoint()
+
+    def activate(self, slot: str, meta: dict) -> None:
+        """Switch to slot; on any failure restore the previous link and metadata."""
+        previous = self.active()
+        meta_path = self.root / META
+        old_meta = meta_path.read_bytes() if meta_path.is_file() else None
+        try:
+            self._set_link(slot)
+            replace_file(meta_path, (json.dumps(meta, indent=2) + "\n").encode())
+            fsync_dir(self.root)
+            self.checkpoint()
+        except BaseException:
+            self._set_link(previous)
+            if old_meta is None:
+                meta_path.unlink(missing_ok=True)
+            else:
+                replace_file(meta_path, old_meta)
+            fsync_dir(self.root)
+            raise
+
+
+# --- Commands ---------------------------------------------------------------
+
+
+def slot_record(release: str, payload: dict[str, bytes]) -> dict:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    return {
+        "kernel_release": release,
+        "staged_at": now.isoformat(timespec="seconds"),
+        "sha256": {name: hashlib.sha256(payload[name]).hexdigest() for name in FILES},
+    }
+
+
+def build_meta(old: dict, active: str, slot: str, record: dict) -> dict:
+    slots = old.get("slots")
+    slots = {k: v for k, v in slots.items() if k in SLOTS} if isinstance(slots, dict) else {}
+    slots[slot] = record
+    return {
+        "schema_version": 1,
+        "active": active,
+        "kernel_release": slots[active]["kernel_release"],
+        "slots": slots,
+    }
+
+
+def find_release(modules_dir: Path) -> str:
+    found = []
+    for pkgbase in sorted(modules_dir.glob("*/pkgbase")):
+        if pkgbase.read_text(encoding="utf-8").strip() == PKGBASE:
+            found.append(pkgbase.parent.name)
+    if not found:
+        raise StageError(f"no {PKGBASE} kernel under {modules_dir}")
+    if len(found) > 1:
+        raise StageError(f"several {PKGBASE} kernels ({', '.join(found)}); choose with --kver")
+    return found[0]
+
+
+def collect(args: argparse.Namespace) -> tuple[str, dict[str, bytes]]:
+    release = args.kver or find_release(args.modules_dir)
+    modules = args.modules_dir / release
+    sources = {
+        "vmlinuz": modules / "vmlinuz",
+        "initrd.img": args.initrd,
+        "dtb": modules / "dtb/qcom/sm8750-erhai.dtb",
+        "cmdline": args.cmdline,
+    }
+    payload = {}
+    for name, path in sources.items():
+        if not path.is_file():
+            hint = " (see /etc/opd2413/cmdline.example)" if name == "cmdline" else ""
+            raise StageError(f"{path} is missing{hint}")
+        payload[name] = path.read_bytes()
+    payload["cmdline"] = check_cmdline(payload["cmdline"])
+    built_in = check_payload(payload)
+    if built_in != release:
+        raise StageError(f"vmlinuz is kernel {built_in}, but its modules are {release}")
+    return release, payload
+
+
+def stage(args: argparse.Namespace) -> None:
+    release, payload = collect(args)
+    with BootVolume(args.boot_root, args.offline) as volume:
+        active = volume.active()
+        if active and not args.force:
+            try:
+                current = volume.read_slot(active)
+            except StageError:
+                current = None
+            if current == payload:
+                # Republishing would only overwrite the older kernel in the other slot.
+                volume.checkpoint()
+                print(f"{active} already holds kernel {release}")
+                return
+        slot = volume.inactive()
+        volume.write_slot(slot, payload)
+        if volume.read_slot(slot) != payload:
+            raise StageError(f"{slot} does not read back as written")
+        meta = build_meta(volume.read_meta(), slot, slot, slot_record(release, payload))
+        volume.activate(slot, meta)
+        print(f"published kernel {release} to {slot}")
+        if args.offline:
+            print("offline: journal not checkpointed; unmount the filesystem cleanly", file=sys.stderr)
+
+
+def check_slot(volume: BootVolume, slot: str) -> tuple[str, dict[str, bytes]]:
+    """Validate a published slot, against its recorded hashes when there are any."""
+    payload = volume.read_slot(slot)
+    release = check_payload(payload)
+    slots = volume.read_meta().get("slots")
+    record = slots.get(slot) if isinstance(slots, dict) else None
+    recorded = record.get("sha256") if isinstance(record, dict) else None
+    if isinstance(recorded, dict):
+        for name in FILES:
+            if recorded.get(name) != hashlib.sha256(payload[name]).hexdigest():
+                raise StageError(f"{slot}/{name} differs from what was published")
+    return release, payload
+
+
+def rollback(args: argparse.Namespace) -> None:
+    with BootVolume(args.boot_root, args.offline) as volume:
+        if volume.active() is None:
+            raise StageError("nothing has been published yet")
+        slot = volume.inactive()
+        release, payload = check_slot(volume, slot)
+        old = volume.read_meta()
+        slots = old.get("slots")
+        record = slots.get(slot) if isinstance(slots, dict) else None
+        if not isinstance(record, dict) or "kernel_release" not in record:
+            record = slot_record(release, payload)
+        volume.activate(slot, build_meta(old, slot, slot, record))
+        print(f"rolled back to kernel {release} in {slot}")
+        if not (args.modules_dir / release).is_dir():
+            print(
+                f"warning: {args.modules_dir / release} does not exist; "
+                "restore the matching Btrfs snapshot as well",
+                file=sys.stderr,
+            )
+
+
+def status(args: argparse.Namespace) -> None:
+    volume = BootVolume(args.boot_root, offline=True)
+    if not volume.root.is_dir():
+        raise StageError(f"{volume.root} does not exist: is linux_rootfs mounted?")
+    active = volume.active()
+    problems = [] if active else ["nothing has been published yet"]
+    for slot in SLOTS:
+        mark = "*" if slot == active else " "
+        try:
+            release, _ = check_slot(volume, slot)
+        except StageError as exc:
+            print(f"{mark} {slot}  invalid: {exc}")
+            if slot == active:
+                problems.append(f"the active slot is invalid: {exc}")
+            continue
+        modules = (args.modules_dir / release).is_dir()
+        print(f"{mark} {slot}  {release}  modules {'present' if modules else 'MISSING'}")
+        if slot == active and not modules:
+            problems.append(f"no modules for the active kernel {release}")
+    if problems:
+        raise StageError("; ".join(problems))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--status", action="store_true", help="show both slots and exit")
+    action.add_argument(
+        "--rollback", action="store_true", help="switch back to the other slot if it is valid"
+    )
+    parser.add_argument("--boot-root", type=Path, default=BOOT_ROOT, metavar="DIR",
+                        help="directory holding erhai and its slots (default: %(default)s)")
+    parser.add_argument("--modules-dir", type=Path, default=MODULES_DIR, metavar="DIR")
+    parser.add_argument("--initrd", type=Path, default=INITRD, metavar="FILE")
+    parser.add_argument("--cmdline", type=Path, default=CMDLINE, metavar="FILE")
+    parser.add_argument("--kver", metavar="RELEASE", help="kernel release to publish")
+    parser.add_argument("--force", action="store_true", help="publish even if nothing changed")
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="skip the ext4 checkpoint; only for building filesystem images",
+    )
+    args = parser.parse_args(argv)
+    command = status if args.status else rollback if args.rollback else stage
+    try:
+        command(args)
+    except (StageError, OSError) as exc:
+        print(f"opd2413-stage-boot: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -55,7 +55,22 @@
 
 A/B 目录保证更新中断时仍有完整的旧版本。它本身不会自动回退：新内核无法启动时，仍需把链接切回旧目录。
 
-`linux_rootfs` 在 Arch 中的挂载点由 M2 确定。
+`linux_rootfs` 在 Arch 中挂载于 `/boot/erhai-vol`，因此上图的 `/boot/` 在系统中是 `/boot/erhai-vol/boot/`。挂载项由 M2 写入 `fstab`。
+
+发布由 `opd2413-stage-boot` 完成，内核或 initramfs 更新后由 ALPM 钩子调用：
+
+1. 从已安装的模块目录、mkinitcpio 输出和 `/etc/opd2413/cmdline` 收集四个文件，检查 EFI stub、设备树、命令行，以及内核、模块、initramfs 的版本是否一致。
+2. 试运行检查点，不可用则在改动前退出。
+3. 写入非活动目录并 `fsync`，执行检查点；若该目录原有内容，擦除前先执行一次检查点。
+4. 原子切换链接并更新 `erhai.meta.json`（各目录的内核版本与 SHA-256），再次执行检查点。
+
+任一步失败都恢复原链接与元数据，并返回非零值。内容未变时不写入，以保留另一目录中的旧版本。
+
+| 选项 | 用途 |
+|---|---|
+| `--status` | 检查两个目录 |
+| `--rollback` | 校验后切回另一目录 |
+| `--offline` | 跳过检查点，仅用于制作镜像 |
 
 ## 软件来源
 
@@ -77,6 +92,15 @@ A/B 目录保证更新中断时仍有完整的旧版本。它本身不会自动�
 该版本的 Mesa 通过 Freedreno 与 Turnip 支持 Adreno 830，因此计划直接使用发行版 Mesa，不维护分支。
 
 `[opd2413]` 不会分发专有固件，固件包由用户在本机生成。
+
+`[opd2413]` 托管在 GitHub Release `repo` 中，由 [`build-repo.yml`](../.github/workflows/build-repo.yml) 在原生 ARM64 运行器上构建：
+
+- 手动触发，可选全部、用户态或单个包；推送 `pkg-*` 标签则构建全部。
+- 发布前检查元数据、许可证与启动契约，发现固件即失败。
+- 未重新构建的包保留；已发布的同版本文件不会被覆盖。
+- 配置 `REPO_GPG_KEY` 后签名，否则不签名（[TD-007](TECH-DEBT.md)）。
+
+[`upstream-watch.yml`](../.github/workflows/upstream-watch.yml) 每周检查上游并更新 Issue，不改代码。
 
 ## 更新保护
 

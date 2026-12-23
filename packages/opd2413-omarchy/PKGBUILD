@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MIT
+# Maintainer: onepluspad-2pro-omarchy contributors
+#
+# OPD2413_REPO_URL must hold the address of the [opd2413] repository. CI derives
+# it from the repository it runs in; there is no default to guess wrong.
+# Build with BUILDDIR outside this directory: src/ holds tracked files.
+
+pkgname=opd2413-omarchy
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Omarchy defaults for the OnePlus Pad 2 Pro'
+arch=(any)
+url='https://github.com/omacom/omarchy'
+license=(MIT)
+
+prepare() {
+	if [[ $srcdir == "$startdir/src" ]]; then
+		echo 'set BUILDDIR: src/ holds tracked files (see packages/README.md)' >&2
+		return 1
+	fi
+	if [[ ! ${OPD2413_REPO_URL:-} =~ ^https://[A-Za-z0-9._/-]+$ ]]; then
+		echo 'set OPD2413_REPO_URL to the https address of the [opd2413] repository' >&2
+		return 1
+	fi
+	sed "s|@REPO_URL@|$OPD2413_REPO_URL|" "$startdir/src/pacman-opd2413.conf" > pacman-opd2413.conf
+}
+
+package() {
+	# Runtime dependencies are set here so that makepkg -s does not install
+	# them on the build host.
+	depends=(hyprland opd2413-device python)
+	optdepends=(
+		'omarchy: desktop these defaults are written for'
+		'snapper: root snapshots'
+		'snap-pac: snapshots around pacman transactions'
+	)
+
+	local src=$startdir/src
+	install -Dm644 -t "$pkgdir/usr/share/opd2413/hypr" "$src"/opd2413.{conf,lua}
+	install -Dm644 -t "$pkgdir/etc/skel/.config/hypr" "$src"/opd2413.{conf,lua}
+	install -Dm644 "$src/toggle.lua" \
+		"$pkgdir/etc/skel/.local/state/omarchy/toggles/hypr/opd2413.lua"
+	install -Dm644 -t "$pkgdir/usr/share/opd2413" pacman-opd2413.conf "$src/snapper-root.conf"
+	install -Dm755 -t "$pkgdir/usr/bin" "$src/opd2413-check-rollback-sync"
+	install -Dm644 -t "$pkgdir/usr/share/libalpm/hooks" "$src"/*.hook
+	install -Dm644 "$startdir/../../LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

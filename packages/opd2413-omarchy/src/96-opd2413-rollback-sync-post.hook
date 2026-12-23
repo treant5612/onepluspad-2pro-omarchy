@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+# After 95-opd2413-stage-boot.hook.
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = *
+
+[Action]
+Description = Comparing the published kernel with the installed modules...
+When = PostTransaction
+Exec = /usr/bin/opd2413-check-rollback-sync --hook post
+Depends = python

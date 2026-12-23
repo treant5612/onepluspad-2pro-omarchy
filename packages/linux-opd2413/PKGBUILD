@@ -1,0 +1,233 @@
+# SPDX-License-Identifier: MIT
+# Maintainer: onepluspad-2pro-omarchy contributors
+#
+# This file is MIT; the kernel it builds is GPL-2.0-only.
+# _commit must match kernel/source.json (checked by tests/test-m1.sh).
+
+pkgbase=linux-opd2413
+pkgname=(linux-opd2413 linux-opd2413-headers)
+_commit=e87020348141086978e542fcd9661fbf4359e82a
+pkgver=7.4rc2
+pkgrel=1
+pkgdesc='Linux kernel for the OnePlus Pad 2 Pro (OPD2413)'
+arch=(aarch64)
+url='https://github.com/yzddmr6/linux-sm8750'
+license=(GPL-2.0-only)
+makedepends=(
+	bc
+	cpio
+	gettext
+	kmod
+	libelf
+	openssl
+	pahole
+	perl
+	python
+	rust
+	rust-bindgen
+	rust-src
+	tar
+	xz
+	zstd
+)
+# Stripping is done below: a generic strip would damage vmlinux and modules.
+options=(!debug !strip)
+_srcname=linux-sm8750-$_commit
+source=(
+	"$_srcname.tar.gz::$url/archive/$_commit.tar.gz"
+	opd2413-arch.config
+	linux-opd2413.preset
+)
+sha256sums=(
+	'd8143abfab9b1c54f15e9faaa44f31b7da41dcbe51f5a88b519c86e11fbd55aa'
+	'9c6eb2ddbfb3c1770831e16a102cd4ebdeabf51d09429adc59dc88414078e967'
+	'94c020f1ac6088d1a32658815f748667a12c1667a5d271b2698a0f6f744d05a6'
+)
+
+export KBUILD_BUILD_HOST=opd2413
+export KBUILD_BUILD_USER=$pkgbase
+KBUILD_BUILD_TIMESTAMP="$(date -Ru${SOURCE_DATE_EPOCH:+d @$SOURCE_DATE_EPOCH})"
+export KBUILD_BUILD_TIMESTAMP
+
+# Same order as config.upstream_fragments in kernel/source.json.
+_fragments=(
+	arch/arm64/configs/sm8750-netfilter.config
+	arch/arm64/configs/sm8750-peripherals.config
+	arch/arm64/configs/sm8750-waydroid.config
+	arch/arm64/configs/sm8750-virt.config
+	arch/arm64/configs/sm8750-desktop.config
+	arch/arm64/configs/erhai-firstboot.config
+)
+
+# Hardware and boot options owned by the upstream fragments. Everything set in
+# opd2413-arch.config is checked separately, line by line.
+_required_config=(
+	CONFIG_REGULATOR_QCOM_RPMH=y
+	CONFIG_SCSI_UFS_QCOM=y
+	CONFIG_DRM_MSM=y
+	CONFIG_DRM_PANEL_NOVATEK_NT36536=y
+	CONFIG_TOUCHSCREEN_NT36536_SPI=y
+	CONFIG_QCOM_Q6V5_PAS=y
+	CONFIG_ATH12K=y
+	CONFIG_BT_HCIUART_QCA=y
+	CONFIG_KEYBOARD_GPIO=y
+	CONFIG_KEYBOARD_ONEPLUS_POGO=m
+	CONFIG_SND_SOC_SC8280XP=m
+	CONFIG_SND_SOC_AW88261=m
+	CONFIG_GUNYAH_WATCHDOG=y
+	CONFIG_ARM64_4K_PAGES=y
+	CONFIG_FW_LOADER_COMPRESS_ZSTD=y
+)
+
+# olddefconfig silently drops options whose dependencies are not met.
+_check_config() {
+	local config=$1 fragment=$2 line status=0
+	while IFS= read -r line; do
+		case $line in
+		CONFIG_*=*)
+			grep -qxF -- "$line" "$config" || {
+				echo "lost kernel option: $line" >&2
+				status=1
+			} ;;
+		'# CONFIG_'*' is not set')
+			# An option that does not exist at all is just as disabled.
+			line=${line#\# } line=${line% is not set}
+			! grep -q "^$line=" "$config" || {
+				echo "kernel option must stay disabled: $line" >&2
+				status=1
+			} ;;
+		esac
+	done < <(cat "$fragment"; printf '%s\n' "${_required_config[@]}")
+	return $status
+}
+
+# UniXNU starts vmlinuz as an EFI application: MZ, "ARMd" at offset 56 and a
+# PE header for machine 0xaa64.
+_check_efi_stub() {
+	local image=$1 pe
+	if [[ $(od -An -tx1 -N2 "$image" | tr -d ' \n') != 4d5a ||
+		$(od -An -tx1 -j56 -N4 "$image" | tr -d ' \n') != 41524d64 ]]; then
+		echo "$image is not an uncompressed arm64 Image with an EFI stub" >&2
+		return 1
+	fi
+	pe=$(od -An -tu4 -j60 -N4 "$image" | tr -d ' \n')
+	if [[ $(od -An -tx1 -j"$pe" -N6 "$image" | tr -d ' \n') != 5045000064aa ]]; then
+		echo "$image has no PE header for AArch64" >&2
+		return 1
+	fi
+}
+
+prepare() {
+	cd "$_srcname"
+
+	# The package release is part of the kernel release, so a rebuild never
+	# shares a module directory with the previous one.
+	echo "-$pkgrel" > localversion.10-pkgrel
+
+	ARCH=arm64 ./scripts/kconfig/merge_config.sh -m arch/arm64/configs/defconfig \
+		"${_fragments[@]}" "$srcdir/opd2413-arch.config"
+	make ARCH=arm64 olddefconfig
+	_check_config .config "$srcdir/opd2413-arch.config"
+
+	# Wanted by Waydroid and scx, not by the device: report, do not fail.
+	local option
+	for option in ANDROID_BINDER_IPC_RUST DEBUG_INFO_BTF SCHED_CLASS_EXT; do
+		grep -qx "CONFIG_$option=y" .config ||
+			echo "WARNING: CONFIG_$option is not enabled" >&2
+	done
+
+	make ARCH=arm64 -s kernelrelease > version
+	echo "Prepared $pkgbase $(<version)"
+}
+
+build() {
+	cd "$_srcname"
+	make ARCH=arm64 Image modules qcom/sm8750-erhai.dtb
+}
+
+check() {
+	cd "$_srcname"
+	_check_efi_stub arch/arm64/boot/Image
+	grep -aqF "Linux version $(<version) " arch/arm64/boot/Image
+
+	# The bootloader leaves the display supply at a voltage that is not on an
+	# RPMh step. Reading it back through get_voltage_sel rounds it up and
+	# resets the tablet, so upstream refuses such kernels under UniXNU (TD-006).
+	grep -q ' rpmh_regulator_vrm_get_voltage$' System.map
+	if grep -q ' rpmh_regulator_vrm_get_voltage_sel$' System.map; then
+		echo 'kernel does not keep the bootloader display voltage' >&2
+		return 1
+	fi
+}
+
+package_linux-opd2413() {
+	pkgdesc+=' - kernel, modules and device tree'
+	depends=(coreutils initramfs kmod)
+	optdepends=(
+		'opd2413-device: publishes the kernel to /boot/erhai for UniXNU'
+		'opd2413-firmware: locally built firmware, needed for a usable system'
+		'wireless-regdb: wireless regulatory database'
+	)
+	provides=("linux=$pkgver" WIREGUARD-MODULE)
+	backup=(etc/mkinitcpio.d/linux-opd2413.preset)
+
+	cd "$_srcname"
+	local modulesdir
+	modulesdir="$pkgdir/usr/lib/modules/$(<version)"
+
+	_check_efi_stub arch/arm64/boot/Image
+	make ARCH=arm64 INSTALL_MOD_PATH="$pkgdir/usr" INSTALL_MOD_STRIP=1 \
+		DEPMOD=/doesnt/exist modules_install
+	rm -f "${modulesdir:?}/build" "${modulesdir:?}/source"
+
+	install -Dm644 arch/arm64/boot/Image "$modulesdir/vmlinuz"
+	install -Dm644 arch/arm64/boot/dts/qcom/sm8750-erhai.dtb \
+		"$modulesdir/dtb/qcom/sm8750-erhai.dtb"
+	echo "$pkgbase" | install -Dm644 /dev/stdin "$modulesdir/pkgbase"
+	install -Dm644 "$srcdir/linux-opd2413.preset" \
+		"$pkgdir/etc/mkinitcpio.d/linux-opd2413.preset"
+	install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" \
+		COPYING LICENSES/preferred/GPL-2.0 LICENSES/exceptions/Linux-syscall-note
+}
+
+package_linux-opd2413-headers() {
+	pkgdesc+=' - headers and scripts for building modules'
+	depends=(pahole)
+	provides=("linux-headers=$pkgver")
+
+	cd "$_srcname"
+	local builddir file
+	builddir="$pkgdir/usr/lib/modules/$(<version)/build"
+
+	install -Dm644 -t "$builddir" \
+		.config Makefile Module.symvers System.map localversion.10-pkgrel version vmlinux
+	install -Dm644 -t "$builddir/kernel" kernel/Makefile
+	install -Dm644 -t "$builddir/arch/arm64" arch/arm64/Makefile
+	install -Dm644 -t "$builddir/arch/arm64/kernel" arch/arm64/kernel/asm-offsets.s
+	cp -a scripts include "$builddir/"
+	cp -a arch/arm64/include "$builddir/arch/arm64/"
+	# arm64 headers include some of these (xen, for one).
+	mkdir -p "$builddir/arch/arm"
+	cp -a arch/arm/include "$builddir/arch/arm/"
+	if [[ -x tools/bpf/resolve_btfids/resolve_btfids ]]; then
+		install -Dm755 -t "$builddir/tools/bpf/resolve_btfids" \
+			tools/bpf/resolve_btfids/resolve_btfids
+	fi
+	mkdir -p "$builddir/rust"
+	find rust -maxdepth 1 -type f \( -name '*.rmeta' -o -name '*.so' \) \
+		-exec install -Dm644 -t "$builddir/rust" {} +
+
+	while IFS= read -r -d '' file; do
+		install -Dm644 "$file" "$builddir/$file"
+	done < <(find . -name 'Kconfig*' -type f -print0)
+
+	find -L "$builddir" -type l -delete
+	find "$builddir" -type f -name '*.o' -delete
+	# Debug sections make vmlinux huge; .BTF is not one of them.
+	strip --strip-debug "$builddir/vmlinux"
+
+	mkdir -p "$pkgdir/usr/src"
+	ln -sr "$builddir" "$pkgdir/usr/src/$pkgbase"
+	install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" \
+		COPYING LICENSES/preferred/GPL-2.0 LICENSES/exceptions/Linux-syscall-note
+}

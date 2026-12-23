@@ -1,0 +1,34 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Copy pstore records to a numbered directory and keep the newest 20. Numbers
+# are used instead of dates because the clock may not be set this early.
+set -euo pipefail
+shopt -s nullglob
+
+source=${1:-/sys/fs/pstore}
+archive=${2:-/var/lib/opd2413-pstore}
+keep=20
+
+records=("$source"/*)
+[[ ${#records[@]} -gt 0 ]] || exit 0
+
+mkdir -p "$archive"
+rm -rf "${archive:?}"/.incoming
+saved=("$archive"/boot-[0-9][0-9][0-9][0-9][0-9][0-9])
+next=1
+if [[ ${#saved[@]} -gt 0 ]]; then
+	last=${saved[-1]##*/boot-}
+	next=$((10#$last + 1))
+fi
+
+# A directory appears under its final name only when it is complete.
+mkdir "$archive/.incoming"
+cp --preserve=timestamps -- "${records[@]}" "$archive/.incoming/"
+sync -f "$archive/.incoming"
+target=$(printf '%s/boot-%06d' "$archive" "$next")
+mv "$archive/.incoming" "$target"
+saved+=("$target")
+
+for ((i = 0; i < ${#saved[@]} - keep; i++)); do
+	rm -rf "${saved[i]:?}"
+done

@@ -2,11 +2,11 @@
 
 > **English overview.** This project ports Arch Linux ARM with Omarchy 4.x (Hyprland) to run natively on the OnePlus Pad 2 Pro (`OPD2413` / `erhai` / SM8750P), and aims to keep it working through rolling updates. It shares the UniXNU multi-OS partition layout with ColorOS and macOS. The repository contains no firmware binaries.
 >
-> **Status: M0, repository skeleton only. There is nothing to install yet, and this project has not verified anything on hardware.** See [docs/STATUS.md](docs/STATUS.md).
+> **Status: M1, packaging and tooling checked offline only. The kernel has not been compiled, CI has not run, there is nothing to install yet, and nothing has been verified on hardware.** See [docs/STATUS.md](docs/STATUS.md).
 
 在一加平板 2 Pro 上原生运行 Arch Linux ARM 与 Omarchy 4.x（Hyprland），并能长期跟随滚动更新。
 
-**当前处于 M0：只有仓库骨架、文档、内核锁定与 CI 检查。尚无可安装的产物，本项目也没有任何真机验证结果。** 进度见 [STATUS](docs/STATUS.md)。
+**当前处于 M1：软件包、固件打包工具与 CI 已编写并通过离线检查。内核尚未编译，CI 尚未运行，没有可安装的产物，也没有任何真机验证结果。** 进度见 [STATUS](docs/STATUS.md)。
 
 ## 目标设备
 
@@ -33,9 +33,12 @@
 | 路径 | 内容 |
 |---|---|
 | [`kernel/`](kernel/) | 内核提交锁定与 Arch 配置片段 |
-| [`firmware/`](firmware/) | 固件规则与清单格式，不含固件 |
+| [`packages/`](packages/) | `[opd2413]` 源的 PKGBUILD 与配置 |
+| [`firmware/`](firmware/) | 固件规则、清单与本地打包工具，不含固件 |
+| [`tools/repo/`](tools/repo/) | CI 使用的构建、检查与发布脚本 |
 | [`docs/`](docs/) | 文档 |
 | [`tests/check-repo.sh`](tests/check-repo.sh) | 合规、元数据与语法检查，CI 运行同一脚本 |
+| [`tests/test-m1.sh`](tests/test-m1.sh) | 软件包与设备脚本测试 |
 | [`AGENTS.md`](AGENTS.md) | 工程与 AI 维护规范 |
 
 ## 文档
@@ -54,6 +57,7 @@
 
 ```sh
 ./tests/check-repo.sh
+./tests/test-m1.sh
 ```
 
 不要在 Issue、日志或提交中附带固件、序列号、网络地址或校准数据。

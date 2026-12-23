@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MIT
+# Copies the records only; systemd-pstore still archives and clears them.
+[Unit]
+Description=Keep the kernel log of the previous boot
+DefaultDependencies=no
+ConditionDirectoryNotEmpty=/sys/fs/pstore
+RequiresMountsFor=/var/lib/opd2413-pstore
+After=systemd-remount-fs.service
+Before=systemd-pstore.service sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+StateDirectory=opd2413-pstore
+StateDirectoryMode=0700
+ExecStart=/usr/lib/opd2413/pstore-keep
+
+[Install]
+WantedBy=sysinit.target

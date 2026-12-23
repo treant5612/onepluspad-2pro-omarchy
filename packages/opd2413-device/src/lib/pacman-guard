@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Keep the OPD2413 rules in pacman.conf.
+
+omarchy refresh pacman replaces /etc/pacman.conf with a template and then runs
+pacman -Syyuu. Without these rules that transaction could replace the device
+kernel or bring back files excluded from the initramfs.
+"""
+
+import argparse
+import os
+from pathlib import Path
+import re
+import sys
+
+REPO = "opd2413"
+IGNORE_PKG = ("linux-aarch64", "linux-aarch64-headers", "linux-omarchy")
+NO_EXTRACT = (
+    "etc/mkinitcpio.conf.d/omarchy_hooks.conf",
+    "etc/mkinitcpio.conf.d/thunderbolt_module.conf",
+)
+
+# The first file that exists supplies the [opd2413] section, unless pacman.conf
+# still has a usable one. /etc is for local changes, such as another mirror;
+# opd2413-omarchy installs the other. There is no built-in URL on purpose: a
+# guessed address could be registered by somebody else.
+FRAGMENTS = (
+    Path("/etc/opd2413/pacman-opd2413.conf"),
+    Path("/usr/share/opd2413/pacman-opd2413.conf"),
+)
+
+HEADER = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+
+
+def split_sections(text: str) -> list[tuple[str | None, list[str]]]:
+    """[(name, lines including the header)]; the part before any header is None."""
+    sections: list[tuple[str | None, list[str]]] = [(None, [])]
+    for line in text.splitlines():
+        match = HEADER.match(line)
+        if match:
+            sections.append((match.group(1), []))
+        sections[-1][1].append(line)
+    return sections
+
+
+def values(lines: list[str], key: str) -> set[str]:
+    found: set[str] = set()
+    for line in lines:
+        name, sep, value = line.partition("=")
+        if sep and name.strip() == key:
+            found.update(value.split())
+    return found
+
+
+def options_lines(sections) -> list[str]:
+    return [line for name, lines in sections if name == "options" for line in lines]
+
+
+def has_server(lines: list[str]) -> bool:
+    return bool(values(lines, "Server") or values(lines, "Include"))
+
+
+def problems(text: str) -> list[str]:
+    """What is missing, in words; empty when the rules are in place."""
+    sections = split_sections(text)
+    options = options_lines(sections)
+    found = []
+    repos = [(name, lines) for name, lines in sections if name not in (None, "options")]
+    if not repos or repos[0][0] != REPO:
+        found.append(f"[{REPO}] is not the first repository")
+    elif not has_server(repos[0][1]):
+        found.append(f"[{REPO}] has no server")
+    for key, wanted in (("IgnorePkg", IGNORE_PKG), ("NoExtract", NO_EXTRACT)):
+        have = values(options, key)
+        found += [f"{key} lacks {item}" for item in wanted if item not in have]
+    return found
+
+
+def restore(text: str, fragments) -> str:
+    """Return text with the rules in place. Applying it twice changes nothing."""
+    if not problems(text):
+        return text
+    sections = split_sections(text)
+    if not any(name == "options" for name, _ in sections):
+        raise ValueError("no [options] section")
+
+    options = options_lines(sections)
+    added = []
+    missing = [pkg for pkg in IGNORE_PKG if pkg not in values(options, "IgnorePkg")]
+    if missing:
+        added.append("IgnorePkg = " + " ".join(missing))
+    extracted = values(options, "NoExtract")
+    added += [f"NoExtract = {path}" for path in NO_EXTRACT if path not in extracted]
+
+    current = [lines for name, lines in sections if name == REPO]
+    section = current[0] if current and has_server(current[0]) else load_section(fragments)
+    while section and not section[-1].strip():
+        section = section[:-1]
+
+    out: list[str] = []
+    placed_options = placed_repo = False
+    for name, lines in sections:
+        if name == REPO:
+            continue
+        if name not in (None, "options") and not placed_repo:
+            out += [*section, ""]
+            placed_repo = True
+        if name == "options" and not placed_options:
+            out += [lines[0], *added, *lines[1:]]
+            placed_options = True
+        else:
+            out += lines
+    if not placed_repo:
+        out += ["", *section]
+    return "\n".join(out) + "\n"
+
+
+def load_section(fragments) -> list[str]:
+    for path in fragments:
+        if path.is_file():
+            for name, lines in split_sections(path.read_text(encoding="utf-8")):
+                if name == REPO and has_server(lines):
+                    return lines
+            raise ValueError(f"{path} has no [{REPO}] section with a server")
+    raise ValueError(
+        f"no [{REPO}] section to restore: install opd2413-omarchy or create {FRAGMENTS[0]}"
+    )
+
+
+def write_atomic(path: Path, text: str) -> None:
+    info = path.stat()
+    tmp = path.with_name(f".{path.name}.opd2413")
+    with open(tmp, "w", encoding="utf-8") as fp:
+        fp.write(text)
+        fp.flush()
+        os.fchmod(fp.fileno(), info.st_mode & 0o7777)
+        os.fchown(fp.fileno(), info.st_uid, info.st_gid)
+        os.fsync(fp.fileno())
+    os.replace(tmp, path)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
+    parser.add_argument("--check", action="store_true", help="report only; exit 1 if rules are missing")
+    parser.add_argument("--config", type=Path, default=Path("/etc/pacman.conf"), metavar="FILE")
+    parser.add_argument("--fragment", type=Path, metavar="FILE", help=f"source of the [{REPO}] section")
+    args = parser.parse_args(argv)
+    try:
+        text = args.config.read_text(encoding="utf-8")
+        found = problems(text)
+        if args.check:
+            for problem in found:
+                print(f"{args.config}: {problem}", file=sys.stderr)
+            if found:
+                print("Run: sudo /usr/lib/opd2413/pacman-guard", file=sys.stderr)
+            return 1 if found else 0
+        if not found:
+            return 0
+        fixed = restore(text, [args.fragment] if args.fragment else FRAGMENTS)
+        if problems(fixed):
+            raise ValueError("the rules could not be restored: " + "; ".join(problems(fixed)))
+        write_atomic(args.config, fixed)
+        print(f"restored the OPD2413 rules in {args.config}")
+    except (OSError, ValueError) as exc:
+        print(f"pacman-guard: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

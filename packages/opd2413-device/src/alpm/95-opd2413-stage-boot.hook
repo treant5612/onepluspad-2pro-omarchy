@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: MIT
+# Runs after 90-mkinitcpio-install.hook, for everything that rebuilds the
+# initramfs. opd2413-stage-boot does nothing when the files are unchanged.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/lib/modules/*/vmlinuz
+Target = usr/lib/initcpio/*
+Target = usr/lib/firmware/*
+Target = usr/lib/systemd/systemd
+Target = usr/lib/systemd/systemd-udevd
+Target = usr/share/opd2413/early-firmware*
+
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Target = mkinitcpio
+
+[Action]
+Description = Publishing the kernel to /boot/erhai...
+When = PostTransaction
+Exec = /usr/bin/opd2413-stage-boot
+Depends = python

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+# OnePlus Pad 2 Pro keyboard cover.
+
+# Pogo pins. The kernel driver indexes its keymap by HID keyboard usage. The
+# microphone key sends F13 (0x68) and the lock key F24 (0x73).
+evdev:name:OnePlus Pad 2 Pro Keyboard:*
+ KEYBOARD_KEY_68=micmute
+ KEYBOARD_KEY_73=screenlock
+
+# Bluetooth. Escape arrives as consumer usage 0x0224 (AC Back) on a separate
+# interface that is not recognised as a keyboard.
+evdev:name:OnePlus Pad 2 Pro Keyboard Consumer Control:*
+ ID_INPUT_KEYBOARD=1
+ KEYBOARD_KEY_c0224=esc

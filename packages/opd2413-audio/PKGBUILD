@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: MIT
+# Maintainer: onepluspad-2pro-omarchy contributors
+#
+# The topology and UCM sources are BSD-3-Clause and fetched at build time.
+# Build with BUILDDIR outside this directory: src/ holds tracked files.
+
+pkgname=opd2413-audio
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='AudioReach topology, ALSA UCM and WirePlumber policy for the OnePlus Pad 2 Pro'
+arch=(any)
+url='https://github.com/yzddmr6/onepluspad-2pro-mainline'
+license=(BSD-3-Clause MIT)
+makedepends=(alsa-utils m4)
+_mainline=c0285888fde6e0a6e980d8f86f8dc9eef89f9d1a
+_audioreach=993a17dcb672357998a463a73f120064d6c74f4f
+_raw=https://raw.githubusercontent.com/yzddmr6/onepluspad-2pro-mainline/$_mainline/packaging
+_ucm=erhai-audio/tree/usr/share/alsa/ucm2
+source=(
+	"audioreach-topology-$_audioreach.tar.gz::https://github.com/linux-msm/audioreach-topology/archive/$_audioreach.tar.gz"
+	"OnePlus-Pad-2-Pro-$_mainline.m4::$_raw/audio/OnePlus-Pad-2-Pro.m4"
+	"module_mfc_cfg-$_mainline.m4::$_raw/audio/audioreach/module_mfc_cfg.m4"
+	"module_tdm-$_mainline.m4::$_raw/audio/audioreach/module_tdm.m4"
+	"card-$_mainline.conf::$_raw/$_ucm/conf.d/sm8750/OnePlus-Pad-2-Pro.conf"
+	"HiFi-$_mainline.conf::$_raw/$_ucm/Qualcomm/sm8750/OnePlus-Pad-2-Pro/HiFi.conf"
+	"Speaker-$_mainline.conf::$_raw/$_ucm/Qualcomm/sm8750/OnePlus-Pad-2-Pro/Speaker.conf"
+	"DisplayPort-$_mainline.conf::$_raw/$_ucm/Qualcomm/sm8750/OnePlus-Pad-2-Pro/DisplayPort.conf"
+)
+sha256sums=(
+	'58e0fa0ab9702c5237b4bea1f0486bcc8af7470fafd2d4ad8d508754fd269b17'
+	'13b6788c915eb77649d4ca0505f79a03b91231a99060274c607971cdf8baf8f0'
+	'567a98d73ba82291f73ce5071d20f8002019d363debfab3ccef982132ebac2c9'
+	'29473408ea00988c17b677ac22b82b9df97619fcdcd4492e1d605fbf18d0f228'
+	'f7cecda051a1fabce564a0427a0ded2754c21f1b13d6a4723e9e557855ca043a'
+	'bed2d5ec6ef3f7797ff7e9f201f4d078d5b7e37e574d727d5ea9cb9f6f739936'
+	'4251d63a91bbd767196697f19cbc28167d6aceea21c8a8c2a1be5b774eb3b1f3'
+	'209deb19906ed10b7b54786fafb9afdc46cd77747afadc284bf640aaf4b5838a'
+)
+# alsatplg output does not depend on its version (1.2.9 and 1.2.16 agree on
+# upstream's recipe), so a different result means the build misbehaved.
+_topology_sha256=4aaf8c21fb29566e302d25c366c188e06f73b735786ad683a64adc00a9a95bfb
+
+prepare() {
+	if [[ $srcdir == "$startdir/src" ]]; then
+		echo 'set BUILDDIR: src/ holds tracked files (see packages/README.md)' >&2
+		return 1
+	fi
+	mkdir -p topology/audioreach ucm
+	cp "OnePlus-Pad-2-Pro-$_mainline.m4" topology/OnePlus-Pad-2-Pro.m4
+	cp "module_mfc_cfg-$_mainline.m4" topology/audioreach/module_mfc_cfg.m4
+	cp "module_tdm-$_mainline.m4" topology/audioreach/module_tdm.m4
+	cp "HiFi-$_mainline.conf" ucm/HiFi.conf
+	cp "DisplayPort-$_mainline.conf" ucm/DisplayPort.conf
+
+	# Upstream drives the amplifiers at the stock level (350, -2.5 dB) but has
+	# no replacement for the stock protection DSP. Until this project has
+	# verified the speakers, start 20 dB lower (270, -22.5 dB), the margin
+	# upstream used before. See docs/HARDWARE.md.
+	sed "s/\(cset \"name='Amp[0-6] PCM Playback Volume'\) 350\"/\1 270\"/" \
+		"Speaker-$_mainline.conf" > ucm/Speaker.conf
+	if [[ $(grep -c "cset \"name='Amp[0-6] PCM Playback Volume' 270\"" ucm/Speaker.conf) != 6 ]]; then
+		echo 'the amplifier levels in Speaker.conf have changed' >&2
+		return 1
+	fi
+	sed -i '1a # Modified by onepluspad-2pro-omarchy: amplifier level 350 -> 270.' ucm/Speaker.conf
+}
+
+build() {
+	# Undefined backend DAI widgets reported by alsatplg are created by the
+	# kernel's DAI links, not by the topology.
+	m4 -I topology -I "audioreach-topology-$_audioreach" \
+		topology/OnePlus-Pad-2-Pro.m4 > topology/OnePlus-Pad-2-Pro.conf
+	alsatplg -c topology/OnePlus-Pad-2-Pro.conf -o topology/OnePlus-Pad-2-Pro-tplg.bin
+}
+
+check() {
+	echo "$_topology_sha256  topology/OnePlus-Pad-2-Pro-tplg.bin" | sha256sum -c -
+}
+
+package() {
+	# Runtime dependencies are set here so that makepkg -s does not install
+	# them on the build host.
+	depends=(alsa-ucm-conf 'wireplumber>=0.5.19')
+
+	# The kernel requests qcom/<card driver>/<card model>-tplg.bin
+	# (sound/soc/qcom/qdsp6/topology.c).
+	install -Dm644 -t "$pkgdir/usr/lib/firmware/qcom/sm8750" \
+		topology/OnePlus-Pad-2-Pro-tplg.bin
+	install -Dm644 -t "$pkgdir/usr/share/alsa/ucm2/Qualcomm/sm8750/OnePlus-Pad-2-Pro" \
+		ucm/{HiFi,Speaker,DisplayPort}.conf
+	install -Dm644 "card-$_mainline.conf" \
+		"$pkgdir/usr/share/alsa/ucm2/conf.d/sm8750/OnePlus-Pad-2-Pro.conf"
+
+	install -Dm644 -t "$pkgdir/usr/share/wireplumber/wireplumber.conf.d" \
+		"$startdir/src/60-opd2413-audio.conf"
+	install -Dm644 -t "$pkgdir/usr/share/pipewire/client.conf.d" \
+		"$startdir/src/50-opd2413-upmix.conf"
+	install -Dm644 -t "$pkgdir/usr/share/pipewire/pipewire-pulse.conf.d" \
+		"$startdir/src/50-opd2413-upmix.conf"
+
+	install -Dm644 "audioreach-topology-$_audioreach/LICENSE.BSD-3-Clause" \
+		"$pkgdir/usr/share/licenses/$pkgname/LICENSE.BSD-3-Clause"
+	install -Dm644 "$startdir/../../LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.MIT"
+}

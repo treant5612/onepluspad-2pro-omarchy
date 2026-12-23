@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+# Before snap-pac's 05-snap-pac-pre.hook.
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = *
+
+[Action]
+Description = Comparing the published kernel with the installed modules...
+When = PreTransaction
+Exec = /usr/bin/opd2413-check-rollback-sync --hook pre
+Depends = python

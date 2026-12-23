@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# mkinitcpio preset for linux-opd2413.
+#
+# No kernel is copied to /boot: opd2413-stage-boot publishes it straight from
+# /usr/lib/modules to the ext4 volume UniXNU reads. ALL_kver is therefore a
+# version, which mkinitcpio does not treat as a file to copy.
+ALL_kver=''
+for _pkgbase_file in /usr/lib/modules/*/pkgbase; do
+	if [[ -r $_pkgbase_file && $(<"$_pkgbase_file") == linux-opd2413 ]]; then
+		ALL_kver=${_pkgbase_file%/pkgbase}
+		ALL_kver=${ALL_kver##*/}
+	fi
+done
+unset _pkgbase_file
+
+PRESETS=('default')
+
+default_image='/boot/initramfs-linux-opd2413.img'

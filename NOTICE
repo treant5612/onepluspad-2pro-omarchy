@@ -8,10 +8,43 @@ licenses. A file-level SPDX identifier takes precedence over this summary.
 This project is not affiliated with or endorsed by OnePlus, Qualcomm, Apple,
 Omarchy or Arch Linux ARM. Product names are used for identification only.
 
-As of milestone M0 no third-party source code is included here. The projects
-below are references or build inputs. Code imported later must keep its
-original license, copyright notice and origin commit; GPL code must not be
-relicensed as MIT.
+No third-party source code is included here. The projects below are references
+or build inputs; "Fetched at build time" lists what the PKGBUILDs download.
+Code imported later must keep its original license, copyright notice and
+origin commit; GPL code must not be relicensed as MIT.
+
+
+Fetched at build time
+---------------------
+
+Pinned by commit and SHA-256 in packages/*/PKGBUILD. The license texts are
+installed in /usr/share/licenses/<package>/. The binary packages contain these
+works, so their licenses apply to anyone who redistributes the packages.
+
+linux-opd2413, linux-opd2413-headers
+  yzddmr6/linux-sm8750, commit e87020348141086978e542fcd9661fbf4359e82a
+  License: GPL-2.0-only WITH Linux-syscall-note; unmodified source, configured
+  with kernel/config/opd2413-arch.config
+
+opd2413-audio
+  linux-msm/audioreach-topology, commit 993a17dcb672357998a463a73f120064d6c74f4f
+  License: BSD-3-Clause
+  yzddmr6/onepluspad-2pro-mainline, commit c0285888fde6e0a6e980d8f86f8dc9eef89f9d1a
+  Files: packaging/audio/OnePlus-Pad-2-Pro.m4, packaging/audio/audioreach/*.m4
+  and the ALSA UCM files below packaging/erhai-audio/
+  License: BSD-3-Clause, per file
+  Changes: Speaker.conf, amplifier level lowered from 350 to 270
+
+opd2413-device
+  yzddmr6/onepluspad-2pro-macos, commit f28ed30f854dd3304d0c65c71bffe3bf76ce8f70
+  Files: tools/boot-switch/boot-switch.c, boot/stage0/handoff.h,
+  boot/guard/boot_guard.h, boot/menu/config.py, boards/erhai/board.toml
+  License: BSD-2-Clause-Patent; unmodified
+
+Downloaded by the user, never by CI and never redistributed:
+firmware/build-local-firmware-pkg.sh --fetch-rocknix
+  ROCKNIX/extra-firmware, commit 2b7207cfcb80c53c09dc6e04165789ecaf2d3348
+  License: proprietary vendor firmware (WCN7860 Wi-Fi)
 
 
 Device enablement
@@ -37,7 +70,8 @@ yzddmr6/onepluspad-2pro-macos
 oodzchen/fedora-opd2413
   https://github.com/oodzchen/fedora-opd2413
   License: GPL-2.0-only
-  Use: ufs-guard design, early-firmware packaging and status vocabulary
+  Use: reference for the ufs-guard idea, early-firmware packaging and status
+  vocabulary. No code was copied; ufs-guard here is an independent MIT work.
 
 
 Distribution

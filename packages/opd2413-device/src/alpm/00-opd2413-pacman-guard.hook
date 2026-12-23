@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+# Stop any transaction while the device rules are missing from pacman.conf.
+# omarchy refresh pacman rewrites that file, and a failed user hook does not
+# stop the upgrade that follows.
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Target = *
+
+[Action]
+Description = Checking the OPD2413 rules in pacman.conf...
+When = PreTransaction
+Exec = /usr/lib/opd2413/pacman-guard --check
+Depends = python
+AbortOnFail

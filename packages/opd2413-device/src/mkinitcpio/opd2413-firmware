@@ -1,0 +1,55 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# mkinitcpio install hook: firmware that built-in drivers request before the
+# root filesystem is mounted.
+
+build() {
+	local root=${OPD2413_FIRMWARE_ROOT:-} list entry path suffix found missing=0
+	local lists=(
+		"$root/usr/share/opd2413/early-firmware.list"
+		"$root/usr/share/opd2413/early-firmware-base.list"
+	)
+
+	# Built in today; harmless then, and right if it becomes a module.
+	add_module btrfs
+
+	for list in "${lists[@]}"; do
+		if [[ ! -s $list ]]; then
+			error 'missing %s (is opd2413-firmware installed?)' "$list"
+			missing=1
+			continue
+		fi
+		while IFS= read -r entry || [[ -n $entry ]]; do
+			[[ -n $entry && $entry != \#* ]] || continue
+			found=
+			for suffix in '' .zst .xz; do
+				path=/usr/lib/firmware/$entry$suffix
+				if [[ -f $root$path ]]; then
+					if add_file "$root$path" "$path"; then
+						found=1
+					fi
+					break
+				fi
+			done
+			if [[ -z $found ]]; then
+				error 'required firmware not found: %s' "$entry"
+				missing=1
+			fi
+		done <"$list"
+	done
+
+	# mkinitcpio only warns about failed hooks and writes the image anyway.
+	# Without this firmware the tablet has no display acceleration, touch or
+	# USB-C, so stop before an image exists.
+	if [[ $missing -ne 0 ]]; then
+		exit 1
+	fi
+}
+
+help() {
+	cat <<'EOF'
+Adds the firmware listed in /usr/share/opd2413/early-firmware.list (built
+locally, package opd2413-firmware) and early-firmware-base.list (distribution
+files). The build is aborted if any listed file is missing.
+EOF
+}

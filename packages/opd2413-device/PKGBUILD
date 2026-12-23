@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: MIT
+# Maintainer: onepluspad-2pro-omarchy contributors
+#
+# Everything under src/ is MIT. boot-switch is BSD-2-Clause-Patent and fetched
+# at build time.
+# Build with BUILDDIR outside this directory: src/ holds tracked files.
+
+pkgname=opd2413-device
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='Boot publishing, storage protection and hardware glue for the OnePlus Pad 2 Pro'
+arch=(aarch64)
+url='https://github.com/yzddmr6/onepluspad-2pro-macos'
+license=(MIT BSD-2-Clause-Patent)
+install=opd2413-device.install
+backup=(etc/mkinitcpio.conf.d/50-opd2413.conf)
+makedepends=(python)
+options=(!debug)
+_macos=f28ed30f854dd3304d0c65c71bffe3bf76ce8f70
+_raw=https://raw.githubusercontent.com/yzddmr6/onepluspad-2pro-macos/$_macos
+source=(
+	"boot-switch-$_macos.c::$_raw/tools/boot-switch/boot-switch.c"
+	"handoff-$_macos.h::$_raw/boot/stage0/handoff.h"
+	"boot_guard-$_macos.h::$_raw/boot/guard/boot_guard.h"
+	"config-$_macos.py::$_raw/boot/menu/config.py"
+	"board-$_macos.toml::$_raw/boards/erhai/board.toml"
+	"BSD-2-Clause-Patent-$_macos.txt::$_raw/LICENSES/BSD-2-Clause-Patent.txt"
+)
+sha256sums=(
+	'9dcece99546a3bb74f5ee332e4922764979420b7f727d503d88ba4bb8081c351'
+	'393990ed46c5a86a4b7f050fc7df5a531e4deb4bbfcf93b1a006b85a80586bbd'
+	'3747a56ddbd7673682ec04c9166660431d5c5eeffd0437d3e0c272cd557e2856'
+	'b96f9241ab9cfe10cbbc14344bcb978bb2672cbf42b76a9600fab03b741c53bf'
+	'88d1bb091a77a3cedc3089eca90bf63b8fbdbdcf3d5608bf17236b9f21168987'
+	'd819b4a682d211b1ea28064c827efc4c4bf48b901719870fab90adef767ae8c0'
+)
+
+prepare() {
+	if [[ $srcdir == "$startdir/src" ]]; then
+		echo 'set BUILDDIR: src/ holds tracked files (see packages/README.md)' >&2
+		return 1
+	fi
+	# The includes are relative to the upstream tree.
+	mkdir -p upstream/{tools/boot-switch,boot/stage0,boot/guard}
+	cp "boot-switch-$_macos.c" upstream/tools/boot-switch/boot-switch.c
+	cp "handoff-$_macos.h" upstream/boot/stage0/handoff.h
+	cp "boot_guard-$_macos.h" upstream/boot/guard/boot_guard.h
+}
+
+# The definitions upstream's build.py passes. board.toml has several keys named
+# sdam_offset, so the section matters: a wrong one would make boot-switch write
+# to another PMIC cell.
+_board_defines() {
+	python -I - "board-$_macos.toml" <<'PY'
+import json, sys, tomllib
+
+with open(sys.argv[1], "rb") as fp:
+    stage0 = tomllib.load(fp)["boot"]["stage0"]
+for key in ("sdam_offset", "sdam_stage_offset", "sdam_header_offset", "sdam_header_value"):
+    print(f"-DBOOT_SWITCH_{key.upper()}={stage0[key]:#x}U")
+print(f"-DBOOT_SWITCH_SDAM_OF_SUFFIX={json.dumps(stage0['sdam_of_suffix'])}")
+PY
+}
+
+build() {
+	local defines
+	mapfile -t defines < <(_board_defines)
+	if [[ ${#defines[@]} != 5 || ${defines[0]} != -DBOOT_SWITCH_SDAM_OFFSET=0x50U ]]; then
+		echo "unexpected board values: ${defines[*]}" >&2
+		return 1
+	fi
+	# shellcheck disable=SC2086
+	${CC:-cc} -std=c11 -D_GNU_SOURCE $CPPFLAGS $CFLAGS -Wall -Wextra \
+		"${defines[@]}" '-DBOOT_SWITCH_DEFAULT_ESP="macos_esp"' \
+		upstream/tools/boot-switch/boot-switch.c -o boot-switch $LDFLAGS
+}
+
+check() {
+	# A blank counter partition is valid and must be left cleared.
+	truncate -s 8M nvram.test
+	./boot-switch clear-attempts --nvram-file nvram.test
+}
+
+package() {
+	# Runtime dependencies are set here so that makepkg -s does not install
+	# them on the build host.
+	depends=(
+		bash
+		glibc
+		linux-firmware-qcom
+		mkinitcpio
+		opd2413-audio
+		python
+		systemd
+		util-linux
+		zstd
+	)
+	optdepends=(
+		'opd2413-firmware: built locally, required to generate the initramfs'
+		'linux-opd2413: device kernel'
+		'opd2413-omarchy: tablet defaults and the [opd2413] repository section'
+	)
+
+	local src=$startdir/src
+
+	# Boot publishing
+	install -Dm755 -t "$pkgdir/usr/bin" "$src"/bin/opd2413-{stage-boot,esp-rw} boot-switch
+	install -Dm644 "config-$_macos.py" "$pkgdir/usr/lib/erhai/boot-switch/config.py"
+	install -Dm644 -t "$pkgdir/etc/opd2413" "$src/etc/cmdline.example"
+	install -Dm644 -t "$pkgdir/usr/share/libalpm/hooks" "$src"/alpm/*.hook
+
+	# Helpers
+	install -Dm755 -t "$pkgdir/usr/lib/opd2413" "$src"/lib/{ufs-guard,pstore-keep,pacman-guard}
+	install -Dm755 -t "$pkgdir/etc/skel/.config/omarchy/hooks/pre-refresh-pacman.d" \
+		"$src/omarchy/10-opd2413-pacman-guard"
+
+	# initramfs
+	install -Dm644 -t "$pkgdir/usr/lib/initcpio/install" "$src/mkinitcpio/opd2413-firmware"
+	install -Dm644 -t "$pkgdir/etc/mkinitcpio.conf.d" "$src/mkinitcpio/50-opd2413.conf"
+	install -Dm644 -t "$pkgdir/usr/share/opd2413" "$src/mkinitcpio/early-firmware-base.list"
+
+	# udev and systemd
+	install -Dm644 -t "$pkgdir/usr/lib/udev/rules.d" "$src"/udev/*.rules
+	install -Dm644 -t "$pkgdir/usr/lib/udev/hwdb.d" "$src"/udev/*.hwdb
+	install -Dm644 -t "$pkgdir/usr/lib/systemd/system" "$src"/systemd/*.service
+	install -Dm644 -t "$pkgdir/usr/lib/systemd/sleep.conf.d" "$src/systemd/90-opd2413-sleep.conf"
+	install -d "$pkgdir/usr/lib/systemd/system"/{graphical,sysinit}.target.wants
+	ln -s ../erhai-boot-healthy.service \
+		"$pkgdir/usr/lib/systemd/system/graphical.target.wants/"
+	ln -s ../opd2413-pstore-keep.service \
+		"$pkgdir/usr/lib/systemd/system/sysinit.target.wants/"
+
+	install -Dm644 "BSD-2-Clause-Patent-$_macos.txt" \
+		"$pkgdir/usr/share/licenses/$pkgname/LICENSE.BSD-2-Clause-Patent"
+	install -Dm644 "$startdir/../../LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.MIT"
+}

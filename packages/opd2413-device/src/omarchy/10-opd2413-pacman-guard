@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Omarchy pre-refresh-pacman hook, run as the user between the replacement of
+# /etc/pacman.conf and pacman -Syyuu.
+
+if sudo /usr/lib/opd2413/pacman-guard && /usr/lib/opd2413/pacman-guard --check; then
+	exit 0
+fi
+
+echo 'The OPD2413 rules are missing from /etc/pacman.conf; stopping the refresh.' >&2
+# omarchy-hook reports a failed hook but carries on. Ending it makes
+# omarchy-refresh-pacman, which runs under set -e, stop before the upgrade.
+if [[ $(tr '\0' ' ' <"/proc/$PPID/cmdline") == *omarchy-hook* ]]; then
+	kill -TERM "$PPID"
+fi
+exit 1

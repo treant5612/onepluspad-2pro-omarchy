@@ -32,15 +32,25 @@
 
 - 锁定的上游配置中 `ath12k` 与蓝牙均为内建（`=y`），因此目前 Wi-Fi 和蓝牙固件也须进入 initramfs。
 - zap 必须使用原厂签名的版本。据上游说明，linux-firmware 中的 SM8750 zap 使用高通测试根签名，会被本机 TZ 拒绝。
-- 上游的 Wi-Fi 固件来自 ROCKNIX，原厂板级数据尚未选用。本项目的来源在 M1 确定（[TD-002](../docs/TECH-DEBT.md)）。
+- Wi-Fi 固件默认来自 ROCKNIX，其板级数据属于另一款设备（[TD-002](../docs/TECH-DEBT.md)）。
+- 完整列表见 [`manifest.json`](manifest.json)；其中 `initramfs` 为真的文件会写入 `early-firmware.list`，任何一个缺失都会中止 initramfs 生成。
 
-## M1 本地提取流程（规划中）
+## 本地生成固件包
 
-提取工具尚未实现，计划如下：
+在任意 Linux 电脑或 WSL2 上运行：
 
-1. 用户提供自己有权使用的官方 ROM，或以只读方式读取自己平板上的分区。
-2. 工具在 `work/` 解包，按清单挑选文件，核对大小与 SHA-256。
-3. 生成符合 [`manifest.schema.json`](manifest.schema.json) 的清单。
-4. 在 `out/` 生成仅供本机使用的 `opd2413-firmware` 包。
+```sh
+# 已解包的官方 ROM：modem、vendor、odm、dtbo、bluetooth 的 .img 或目录
+./firmware/build-local-firmware-pkg.sh --rom-dir /path/to/rom --fetch-rocknix
 
-`work/` 与 `out/` 已被 Git 忽略。工具不会写入任何设备分区，也不会上传文件。
+# 或读取运行 ColorOS 且已 root 的平板
+./firmware/build-local-firmware-pkg.sh --adb --fetch-rocknix
+```
+
+- 支持的 ROM 版本为 `OPD2413_11.C.34_1340_202607031844`。每个文件都必须与 [`manifest.json`](manifest.json) 的大小和 SHA-256 一致，否则中止。
+- `--adb` 只执行 `getprop`、`id` 与 `cat`，不写平板。此方式尚未在真机上试过。
+- `--fetch-rocknix` 从锁定提交下载 Wi-Fi 固件，也可用 `--rocknix-dir` 指定本地副本。
+- `--stock-wifi-board` 改用原厂 Wi-Fi 板级数据，未经设备验证。
+- 需要 `python3`、`zstd`、`erofs-utils`、`mtools`；`--adb` 另需 `adb`。其他选项见 `--help`。
+
+结果为 `out/opd2413-firmware-*.pkg.tar.zst`，在平板上用 `pacman -U` 安装。它含专有固件，**只供本机使用，不得分享或上传**。`work/` 与 `out/` 已被 Git 忽略。

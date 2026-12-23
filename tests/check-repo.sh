@@ -65,7 +65,7 @@ done
 finish "required files present"
 
 # 5. Metadata
-for f in kernel/source.json firmware/manifest.schema.json; do
+for f in kernel/source.json firmware/manifest.schema.json firmware/manifest.json; do
 	python3 -m json.tool "$f" >/dev/null || fail "invalid JSON: $f"
 done
 python3 - <<'PY' || fail "kernel/source.json is not a valid kernel lock"

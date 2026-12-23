@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# Internal UFS is read-only except for the partitions this project owns.
+# "change" also covers a rescanned partition table.
+ACTION=="add|change", SUBSYSTEM=="block", DEVPATH=="*/1d84000.ufs/*", RUN+="/usr/lib/opd2413/ufs-guard apply %k"

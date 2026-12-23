@@ -1,0 +1,103 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+#
+# Make internal UFS partitions read-only unless this project owns them.
+#
+#   ufs-guard apply DEVICE...   set the policy for devices such as sda or sda12
+#   ufs-guard apply-all         the same for every internal UFS device
+#   ufs-guard status            show the policy and the current state
+#
+# This prevents accidents; it is not a security boundary. A read-only disk
+# makes all its partitions read-only, so the disk holding linux_rootfs and
+# linux_data stays writable, and root can still write through that disk node.
+set -euo pipefail
+
+SYSFS=${OPD2413_SYSFS:-/sys}
+BLOCKDEV=${OPD2413_BLOCKDEV:-blockdev}
+RUN_DIR=${OPD2413_RUN_DIR:-/run/opd2413}
+UFS_CONTROLLER=1d84000.ufs
+
+writable_label() {
+	case $1 in
+	linux_rootfs | linux_data | macos_nvram) return 0 ;;
+	# Set by opd2413-esp-rw for as long as it runs.
+	macos_esp) [[ -e $RUN_DIR/esp-rw ]] ;;
+	*) return 1 ;;
+	esac
+}
+
+is_internal() {
+	[[ $(readlink -f "$SYSFS/class/block/$1") == */"$UFS_CONTROLLER"/* ]]
+}
+
+# The kernel reports the GPT name itself, so this does not depend on udev
+# having probed the partition yet. No name means no permission.
+label_of() {
+	sed -n 's/^PARTNAME=//p' "$SYSFS/class/block/$1/uevent"
+}
+
+wants_write() {
+	local dev=$1 part
+	if [[ -e $SYSFS/class/block/$dev/partition ]]; then
+		writable_label "$(label_of "$dev")"
+		return
+	fi
+	for part in "$SYSFS/class/block/$dev/$dev"*; do
+		[[ -e $part/partition ]] || continue
+		if writable_label "$(label_of "${part##*/}")"; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+apply() {
+	local dev=$1 want=--setro
+	if [[ ! -e $SYSFS/class/block/$dev ]] || ! is_internal "$dev"; then
+		return 0
+	fi
+	if wants_write "$dev"; then
+		want=--setrw
+	fi
+	"$BLOCKDEV" "$want" "/dev/$dev"
+}
+
+list_internal() {
+	local path
+	for path in "$SYSFS"/class/block/*; do
+		[[ -e $path ]] || continue
+		if is_internal "${path##*/}"; then
+			printf '%s\n' "${path##*/}"
+		fi
+	done
+}
+
+case ${1:-} in
+apply)
+	shift
+	status=0
+	for dev in "$@"; do
+		apply "$dev" || status=1
+	done
+	exit "$status"
+	;;
+apply-all)
+	status=0
+	while IFS= read -r dev; do
+		apply "$dev" || status=1
+	done < <(list_internal)
+	exit "$status"
+	;;
+status)
+	while IFS= read -r dev; do
+		policy=ro state=rw
+		if wants_write "$dev"; then policy=rw; fi
+		if [[ $(<"$SYSFS/class/block/$dev/ro") == 1 ]]; then state=ro; fi
+		printf '%-8s %-20s policy=%s state=%s\n' "$dev" "$(label_of "$dev")" "$policy" "$state"
+	done < <(list_internal)
+	;;
+*)
+	echo 'usage: ufs-guard apply DEVICE... | apply-all | status' >&2
+	exit 2
+	;;
+esac

@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+# Early firmware from distribution packages, relative to /usr/lib/firmware.
+# linux-firmware-qcom
+qcom/gen80000_sqe.fw
+qcom/gen80000_gmu.bin
+qcom/gen80000_aqe.fw
+# opd2413-audio
+qcom/sm8750/OnePlus-Pad-2-Pro-tplg.bin

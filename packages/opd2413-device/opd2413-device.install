@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT
+
+_check() {
+	if ! /usr/lib/opd2413/pacman-guard --check; then
+		echo '==> Until this is fixed, pacman transactions will be stopped.'
+	fi
+	if [[ ! -e /etc/opd2413/cmdline ]]; then
+		echo '==> Create /etc/opd2413/cmdline (see cmdline.example), then run opd2413-stage-boot.'
+	fi
+}
+
+post_install() {
+	_check
+	cat <<'EOF'
+==> Existing users need the Omarchy hook that protects pacman.conf:
+      omarchy hook install pre-refresh-pacman \
+        /etc/skel/.config/omarchy/hooks/pre-refresh-pacman.d/10-opd2413-pacman-guard
+EOF
+}
+
+post_upgrade() {
+	_check
+}

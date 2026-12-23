@@ -1,0 +1,66 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+#
+# Mount macos_esp writable, run a command or a shell there, then unmount it and
+# make it read-only again. Meant for editing EFI/UniXNU/unixnu.toml.
+#
+#   opd2413-esp-rw                 open a shell in the mounted partition
+#   opd2413-esp-rw COMMAND...      run COMMAND there
+#
+# A damaged ESP removes the boot menu for every system. Keep a copy of what you
+# change.
+set -euo pipefail
+
+ESP_TYPE=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+RUN_DIR=/run/opd2413
+MOUNT=$RUN_DIR/esp
+FLAG=$RUN_DIR/esp-rw
+
+die() {
+	echo "opd2413-esp-rw: $*" >&2
+	exit 1
+}
+
+[[ $EUID -eq 0 ]] || die 'root is required'
+dev=$(readlink -e /dev/disk/by-partlabel/macos_esp) || die 'macos_esp not found'
+read -r type label < <(lsblk -dnro PARTTYPE,PARTLABEL "$dev")
+[[ ${type,,} == "$ESP_TYPE" && $label == macos_esp ]] || die "$dev is not the macos_esp partition"
+if findmnt -rn --source "$dev" >/dev/null; then
+	die "$dev is already mounted"
+fi
+
+mkdir -p "$MOUNT"
+exec 9>"$RUN_DIR/esp-rw.lock"
+flock -n 9 || die 'already running'
+
+restore() {
+	local status=$? failed=0
+	trap - EXIT
+	cd /
+	if mountpoint -q "$MOUNT"; then
+		sync -f "$MOUNT" || failed=1
+		umount "$MOUNT" || failed=1
+	fi
+	rm -f "$FLAG"
+	blockdev --setro "$dev" || failed=1
+	if [[ $failed -ne 0 || $(blockdev --getro "$dev") != 1 ]]; then
+		echo "opd2413-esp-rw: $dev could not be restored to read-only" >&2
+		status=1
+	fi
+	exit "$status"
+}
+trap restore EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# ufs-guard leaves the partition writable while this file exists.
+: >"$FLAG"
+blockdev --setrw "$dev"
+mount -t vfat -o rw,nodev,nosuid,noexec "$dev" "$MOUNT"
+cd "$MOUNT"
+if [[ $# -gt 0 ]]; then
+	"$@"
+else
+	echo "macos_esp is mounted at $MOUNT; leave the shell to make it read-only again."
+	"${SHELL:-/bin/bash}"
+fi

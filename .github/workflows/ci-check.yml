@@ -17,3 +17,8 @@ jobs:
         with:
           persist-credentials: false
       - run: ./tests/check-repo.sh
+      - name: Install test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-jsonschema shellcheck zstd
+      - run: ./tests/test-m1.sh

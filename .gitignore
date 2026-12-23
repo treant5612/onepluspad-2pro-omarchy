@@ -34,3 +34,7 @@ dl/
 __pycache__/
 *.pyc
 .DS_Store
+
+# makepkg output. packages/*/src holds tracked sources: build with BUILDDIR.
+/packages/*/pkg/
+/packages/*/*.tar.gz
