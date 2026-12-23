@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Grow the Linux filesystems to the size of their partitions
+ConditionPathExists=/var/lib/opd2413/.resize-pending
+RequiresMountsFor=/ /boot/erhai-vol
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/opd2413/firstboot-resize
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,7 @@
+# <file system> <dir> <type> <options> <dump> <pass>
+PARTLABEL=linux_data / btrfs rw,noatime,compress=zstd:1,subvol=/@ 0 0
+PARTLABEL=linux_data /home btrfs rw,noatime,compress=zstd:1,subvol=/@home 0 0
+PARTLABEL=linux_data /var/log btrfs rw,noatime,compress=zstd:1,subvol=/@log 0 0
+PARTLABEL=linux_data /var/cache/pacman/pkg btrfs rw,noatime,compress=zstd:1,subvol=/@pkg 0 0
+PARTLABEL=linux_data /.snapshots btrfs rw,noatime,compress=zstd:1,subvol=/@snapshots 0 0
+PARTLABEL=linux_rootfs /boot/erhai-vol ext4 rw,noatime 0 2

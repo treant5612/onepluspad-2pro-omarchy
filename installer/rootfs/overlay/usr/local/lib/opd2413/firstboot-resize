@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+#
+# Grow both Linux filesystems to their partitions, once. The images are smaller
+# than the partitions they are flashed to. Only filesystems grow; the partition
+# table is not touched. The sentinel goes last, so a failure is retried at the
+# next boot; growing a filesystem that already has full size changes nothing.
+set -euo pipefail
+
+sentinel=/var/lib/opd2413/.resize-pending
+boot=/boot/erhai-vol
+[[ -e $sentinel ]] || exit 0
+
+# Refuse to resize anything but the two partitions this project owns.
+expect() {
+	local dir=$1 type=$2 label=$3 source device
+	source=$(findmnt -nro SOURCE --mountpoint "$dir")
+	device=$(readlink -e "/dev/disk/by-partlabel/$label")
+	if [[ $(findmnt -nro FSTYPE --mountpoint "$dir") != "$type" ||
+		$(readlink -e "${source%%\[*}") != "$device" ]]; then
+		echo "$dir is not the $type filesystem on $label" >&2
+		exit 1
+	fi
+}
+expect / btrfs linux_data
+expect "$boot" ext4 linux_rootfs
+
+btrfs filesystem resize max /
+resize2fs /dev/disk/by-partlabel/linux_rootfs
+
+# Growing changes ext4 metadata, and UniXNU does not replay the journal
+# (AGENTS.md section 2): EXT4_IOC_CHECKPOINT writes it back.
+python3 -I - "$boot" <<'PY'
+import fcntl, os, struct, sys
+
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
+os.fsync(fd)
+fcntl.ioctl(fd, 0x4004662B, struct.pack("=I", 0))
+os.close(fd)
+PY
+
+rm "$sentinel"
