@@ -22,3 +22,4 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends python3-jsonschema shellcheck zstd
       - run: ./tests/test-m1.sh
+      - run: ./tests/test-m2-rootfs.sh

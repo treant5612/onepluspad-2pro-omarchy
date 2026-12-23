@@ -1,0 +1,136 @@
+# SPDX-License-Identifier: MIT
+# Packages of the base root filesystem, one per line. "# @profile NAME" starts a
+# section: the minimal profile installs the first one, omarchy installs both.
+# Names were checked against the stable repositories on 2026-12-23; only
+# linux-opd2413 was not published yet.
+#
+# The package with the vendor firmware must never be listed. It is built and
+# installed on the user's own computer (firmware/README.md).
+
+# @profile minimal
+
+# Base system and filesystems
+base
+archlinuxarm-keyring
+omarchy-keyring
+btrfs-progs
+e2fsprogs
+dosfstools
+snapper
+snap-pac
+sudo
+python
+mkinitcpio
+zram-generator
+
+# Network and Bluetooth
+openssh
+networkmanager
+iwd
+bluez
+bluez-utils
+wireless-regdb
+
+# Redistributable Qualcomm firmware (GPU microcode)
+linux-firmware-qcom
+
+# Device packages. opd2413-audio pulls in wireplumber and pipewire.
+linux-opd2413
+opd2413-audio
+opd2413-device
+
+# @profile omarchy
+
+# Graphics and audio
+mesa
+vulkan-freedreno
+pipewire
+pipewire-pulse
+pipewire-alsa
+# Named so that a dependency on "jack" is not resolved to jack2.
+pipewire-jack
+wireplumber
+gst-plugin-pipewire
+pipewire-libcamera
+
+# Omarchy. It depends on hyprland, quickshell, greetd, sway, seatd, uwsm,
+# xdg-desktop-portal-hyprland, gnome-keyring, git, jq and gum; omarchy-settings
+# on plymouth.
+omarchy
+omarchy-settings
+# Depends on hyprland, hence not in the minimal profile.
+opd2413-omarchy
+
+# From omarchy-base.packages: what the first-boot setup, the shell, its key
+# bindings and its themes use. Left out are applications, development tools,
+# containers and printing, which can be installed later, and the proprietary
+# google-chrome, obsidian and superwhisper-bin, which do not belong in a public
+# image.
+
+# First-boot user setup
+kmscon
+ttfx
+tzupdate
+
+# Desktop
+hyprland-guiutils
+hyprland-preview-share-picker
+hyprpicker
+hyprsunset
+omarchy-hyprland-titlebars
+omarchy-screensaver
+omarchy-tiny-background
+owe
+qtengine
+qt6-imageformats
+qt6-multimedia
+qt6-svg
+qt6-wayland
+xdg-desktop-portal-gtk
+xdg-terminal-exec
+xdg-user-dirs
+foot
+grim
+slurp
+wl-clipboard
+wtype
+imagemagick
+brightnessctl
+pamixer
+alsa-utils
+
+# Services
+omarchy-power-profiles-daemon
+rtkit
+udisks2
+gvfs-mtp
+
+# Fonts and themes
+adwaita-cursors
+gnome-themes-extra
+fontconfig
+noto-fonts
+noto-fonts-cjk-vf
+noto-fonts-emoji
+woff2-font-awesome
+
+# Command line
+bash-completion
+bat
+btop
+expac
+eza
+fastfetch
+fd
+fzf
+inetutils
+less
+libsecret
+man-db
+omarchy-nvim
+ripgrep
+socat
+starship
+tmux
+unzip
+zoxide

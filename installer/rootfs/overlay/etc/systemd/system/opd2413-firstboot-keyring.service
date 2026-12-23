@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT
+# The image has no pacman keyring: its secret master key would be public.
+[Unit]
+Description=Create the pacman keyring of this device
+ConditionPathExists=/var/lib/opd2413/.keyring-pending
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/pacman-key --init
+ExecStart=/usr/bin/pacman-key --populate archlinuxarm omarchy
+ExecStart=/usr/bin/rm /var/lib/opd2413/.keyring-pending
+
+[Install]
+WantedBy=multi-user.target
