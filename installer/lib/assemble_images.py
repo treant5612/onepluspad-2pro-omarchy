@@ -235,7 +235,8 @@ def generate_initrd(root, release):
             touch "$1/dev/$f"
             mount --bind "/dev/$f" "$1/dev/$f"
         done
-        exec chroot "$1" /usr/bin/mkinitcpio -k "$2" -g /boot/initramfs-linux-opd2413.img
+        # The mounted /sys describes the build host, not the tablet.
+        exec chroot "$1" /usr/bin/mkinitcpio -S autodetect -k "$2" -g /boot/initramfs-linux-opd2413.img
     """
     with emulator(root):
         subprocess.run(["unshare", "--mount", "--propagation", "private", "sh", "-ec",
@@ -342,7 +343,7 @@ def assemble(args, work):
         initrd.unlink(missing_ok=True)
         shutil.copyfile(args.initrd, initrd)
     else:
-        print(f"chroot <rootfs> /usr/bin/mkinitcpio -k {release} -g /boot/initramfs-linux-opd2413.img")
+        print(f"chroot <rootfs> /usr/bin/mkinitcpio -S autodetect -k {release} -g /boot/initramfs-linux-opd2413.img")
         if not args.dry_run:
             initrd = generate_initrd(root, release)
     if initrd is not None:

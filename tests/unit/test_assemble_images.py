@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import support
 
@@ -119,6 +120,15 @@ class AssembleImages(unittest.TestCase):
         plan = self.preview("--initrd", self.image, "--cmdline", CMDLINE, "--rootfs-size", "256M")
         self.assertNotIn("mkinitcpio", plan)
         self.assertIn("268435456 bytes", plan)
+
+    def test_offline_mkinitcpio_skips_autodetect(self):
+        command = '/usr/bin/mkinitcpio -S autodetect -k {} -g /boot/initramfs-linux-opd2413.img'
+        self.assertIn(command.format(support.RELEASE), self.preview())
+        with patch.object(assembler, "emulator"), patch.object(assembler.subprocess, "run") as run:
+            assembler.generate_initrd(self.tmp, support.RELEASE)
+        args = run.call_args.args[0]
+        script = args[args.index("-ec") + 1]
+        self.assertIn(command.format('"$2"'), script)
 
     def test_refuses_missing_early_firmware_and_lists(self):
         del self.base[f"{FW}/topology.x"]

@@ -2,41 +2,57 @@
 
 更新日期：2026-12-23。状态用语见 [AGENTS.md](../AGENTS.md#5-状态用语)。
 
-**当前里程碑：M1。本项目尚未在平板上运行过任何产物，以下没有真机结果。**
+**当前里程碑为 M2。本项目尚未在平板上运行过任何产物，以下没有真机结果。**
 
 ## 里程碑
 
 | 里程碑 | 范围 | 状态 |
 |---|---|---|
-| M0 | 仓库骨架、文档、内核锁定、CI 检查 | `离线通过` |
-| M1 | 固件本地提取与清单、内核与设备包、ARM64 软件源 CI | `离线通过`（内核未编译，见下） |
-| M2 | 根文件系统、`/boot/erhai` 发布、安装流程、首次启动 | 规划中 |
+| M0 | 仓库骨架、文档、内核锁定、CI 检查 | `CI通过`（Repository checks [Run #1][checks-1]、[Run #3][checks-3]） |
+| M1 | 用户空间包构建与 `[opd2413]` 软件源发布 | `CI通过`（[Run #1][repo-1]） |
+| M1 | `linux-opd2413` 内核构建 | `开发中` |
+| M1 | 本地固件打包 | `离线通过` |
+| M2 | 基础根文件系统构建器、本地镜像组装工具、Windows 主机工具 | `离线通过` |
+| M2 | 安装与首次启动 | `待验证` |
 | 后续 | 硬件逐项验证、长期更新 | 规划中 |
 
-## M1 明细
+[checks-1]: https://github.com/treant5612/onepluspad-2pro-omarchy/actions/runs/51308857280
+[checks-3]: https://github.com/treant5612/onepluspad-2pro-omarchy/actions/runs/51315444978
+[repo-1]: https://github.com/treant5612/onepluspad-2pro-omarchy/actions/runs/51314974338
+[repo-2]: https://github.com/treant5612/onepluspad-2pro-omarchy/actions/runs/51315669907
 
-开发机为 x86_64 Ubuntu 24.04。以下均未在 ARM64、Arch Linux ARM 或平板上运行。
+## M2 明细
+
+WSL2 使用 LF 检出目录。以下检查均退出 0，未构建完整系统镜像或刷写设备。
 
 | 项目 | 状态 | 证据或说明 |
 |---|---|---|
-| `tests/check-repo.sh`、`tests/test-m1.sh` | `离线通过` | 退出码均为 0。`test-m1.sh` 含 shellcheck 与 47 项单元测试，只用合成数据 |
-| `linux-opd2413` | `开发中` | **内核从未编译。** 仅验证：PKGBUILD 语法、源码校验值、配置合并后必需选项全部保留、EFI stub 检查函数能接受与拒绝合成镜像 |
-| `opd2413-audio` | `离线通过` | makepkg 6.0.2 构建成功，拓扑与预期 SHA-256 一致 |
-| `opd2413-device` | `离线通过` | makepkg 构建成功；`boot-switch` 只用 x86 编译器编译，并在空白计数文件上运行通过 |
-| `opd2413-omarchy` | `离线通过` | makepkg 构建成功，Lua 语法检查通过，未在 Hyprland 中加载 |
+| 基础根文件系统构建器 `installer/rootfs/` | `离线通过` | `./tests/test-m2-rootfs.sh` 检查软件源、包列表、首次启动配置、固件过滤和工作流 |
+| 本地镜像组装工具 `installer/assemble-images.sh` | `离线通过` | `./tests/test-m1.sh` 用合成数据验证预览和镜像输入，并检查预览与实际生成脚本均含 `-S autodetect`。未执行 chroot |
+| Windows 主机工具 `installer/host-win/` | `离线通过` | `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-host-win.ps1` 验证主机预检、镜像校验和刷写保护，fastboot 调用均为模拟 |
+
+## M1 明细
+
+| 项目 | 状态 | 证据或说明 |
+|---|---|---|
+| `./tests/check-repo.sh`、`./tests/test-m1.sh` | `离线通过` | WSL2 下退出码均为 0。ShellCheck 与 62 项单元测试通过 |
+| `linux-opd2413` | `开发中` | 内核构建见 [Build pacman repository Run #2][repo-2]。本表仅记录 PKGBUILD 语法、源码校验值、配置合并和合成 EFI stub 镜像的离线检查结果 |
+| `opd2413-audio` | `CI通过` | [Build pacman repository Run #1][repo-1] 在 ARM64 上构建并校验。离线检查中拓扑与预期 SHA-256 一致 |
+| `opd2413-device` | `CI通过` | [Run #1][repo-1] 在 ARM64 上构建并校验。`boot-switch` 的离线运行测试使用 x86 主机和空白计数文件 |
+| `opd2413-omarchy` | `CI通过` | [Run #1][repo-1] 在 ARM64 上构建并校验。Lua 语法检查通过，未在 Hyprland 中加载 |
+| `[opd2413]` 软件源发布 | `CI通过` | [Run #1][repo-1] 的 `publish` 作业成功发布上述用户空间包 |
 | 软件包依赖 | `离线通过` | 名称在稳定源数据库中均存在，未实际安装 |
 | 固件清单 | `离线通过` | 通过 schema 检查；97 个文件的大小与 SHA-256 已和实际文件核对 |
-| 固件打包工具 `--rom-dir` | `离线通过` | 用真实固件文件构建，pacman 6.0.2 安装与 `-Qkk` 检查无差异；错误文件会中止构建 |
+| `firmware/build-local-firmware-pkg.sh --rom-dir` | `离线通过` | 用真实固件文件构建，pacman 6.0.2 安装与 `-Qkk` 检查无差异。错误文件会中止构建 |
 | 固件打包工具 `--adb` | `离线通过` | 仅用模拟的 `adb` 测试，确认只发出读取命令。未连接过平板 |
 | `EXT4_IOC_CHECKPOINT` | `离线通过` | 用模拟的 ioctl 测试调用顺序与失败恢复，未在真实 ext4 上执行 |
-| `build-repo.yml`、`upstream-watch.yml` | `离线通过` | actionlint 1.7.7 通过；发布脚本用模拟的 `gh` 测试。**未在 GitHub 上运行** |
+| `upstream-watch.yml` | `离线通过` | actionlint 1.7.7 通过 |
 
 ## M0 明细
 
 | 项目 | 状态 | 证据或说明 |
 |---|---|---|
-| 仓库检查 `tests/check-repo.sh` | `离线通过` | 本地退出码为 0 |
-| GitHub Actions | 待验证 | 仓库尚未推送，工作流没有运行过 |
+| 仓库检查 `tests/check-repo.sh` | `CI通过` | Repository checks [Run #1][checks-1]（`f8e518c`）、[Run #3][checks-3]（`b875342`） |
 | 内核锁定 | `离线通过` | 锁定提交可获取，Makefile 版本为 7.4.0-rc2，设备树与六个上游片段均存在 |
 | `opd2413-arch.config` | `离线通过` | 用锁定提交的 `merge_config.sh` 合并，片段中的选项全部保留。使用 x86 主机编译器，未编译内核 |
 | 固件清单 schema | `离线通过` | 通过 draft-07 元模式检查，并用正反示例验证 |
@@ -56,7 +72,7 @@
 | `erhai-boot-healthy.service` 与 `boot-switch` 打包 | `离线通过` |
 | `pacman.conf` 保护钩子 | `离线通过` |
 | Snapper 模板与回退检查 | `离线通过`（模板未在 Snapper 中加载） |
-| Btrfs 子卷 | 规划中 |
+| Btrfs 子卷布局 | `离线通过`（合成目录拆分与挂载配置检查） |
 
 ## 硬件
 
