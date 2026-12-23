@@ -21,6 +21,28 @@ VENDOR = b"synthetic vendor firmware\n"
 MODEM = b"synthetic modem firmware\n"
 PANEL = b"synthetic touch firmware\n"
 WIFI = b"synthetic board data\n"
+ERHAI = "qcom/sm8750/erhai"
+
+
+def split_modem():
+    """ELF32 headers with embedded metadata, a BSS gap and one split load."""
+    files = {name: b"synthetic" for name in
+             ("soccp.mbn", "adspr.jsn", "adsps.jsn", "adspua.jsn", "battmgr.jsn", "cdspr.jsn")}
+    for stem, index in (("adsp", 24), ("cdsp", 3), ("adsp_dtb", 2), ("cdsp_dtb", 2)):
+        count = index + 3
+        header_size = 52 + 32 * count
+        header = struct.pack("<16sHH5I6H", b"\x7fELF\x01\x01\x01", 2, 164, 1, 0, 52, 0, 0,
+                             52, 32, count, 0, 0, 0)
+        header += struct.pack("<8I", 0, 0, 0, 0, header_size, 0, 0x07000000, 0)
+        header += struct.pack("<8I", 1, 0, 0, 0, 0, 4096, 0, 0) * (index - 1)
+        header += struct.pack("<8I", 1, 4096, 0, 0, len(MODEM), 4096, 0, 0)
+        header += struct.pack("<8I", 1, 0, 0, 0, 0, 4096, 0, 0)
+        header += struct.pack("<8I", 0, 8192, 0, 0, 4, 4, 0x02000000, 0)
+        files[f"{stem}.mdt"] = header + b"hash"
+        files[f"{stem}.b00"] = header
+        files[f"{stem}.b{index:02d}"] = MODEM
+        files[f"{stem}.b{index + 2:02d}"] = b"hash"
+    return files
 
 
 def dtbo(node: str, prop: str, values: list[bytes]) -> bytes:
@@ -129,6 +151,109 @@ class FirmwarePackage(unittest.TestCase):
                                     "touch.x": PANEL, "ath/board.x": WIFI})
         early = files["usr/share/opd2413/early-firmware.list"].decode().splitlines()[1:]
         self.assertEqual(early, ["qcom/dsp.x", "touch.x"])
+
+    def modem_inputs(self):
+        self.write_manifest([self.files[0], self.item("stock", f"{ERHAI}/adsp.b25", MODEM,
+                                                      "modem", "image/adsp.b25", True)])
+        image = self.tmp / "modem_a/image"
+        for name, data in split_modem().items():
+            self.put(image / name, data)
+        self.put(image / "adsp.backup", VENDOR)
+        self.put(image / "unrelated.jsn", VENDOR)
+        return image
+
+    def test_device_modem_package_and_assembler(self):
+        image = self.modem_inputs()
+        (image / "adsp.b24").rename(image / "ADSP.B24")
+        mirror = self.tmp / "mirror"
+        self.put(mirror / "qcom/dsp.x", VENDOR)
+        for directory in (image.parent, image):
+            result = self.build("--modem-dir", directory, "--upstream-dir", mirror)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        _, files = self.package()
+        expected = {f"{ERHAI}/{name}": data for name, data in split_modem().items()}
+        expected["qcom/dsp.x"] = VENDOR
+        share = "usr/share/opd2413"
+        self.assertEqual(files[f"{share}/early-firmware.list"].decode().splitlines()[1:], sorted(expected))
+        self.assertEqual({n.removeprefix("usr/lib/firmware/"): d for n, d in files.items()
+                          if n.startswith("usr/lib/firmware/")}, expected)
+        manifest = json.loads(files[f"{share}/firmware-manifest.json"])
+        for item in manifest["files"]:
+            blob = expected[item["install"]]
+            self.assertEqual(item["sha256"], hashlib.sha256(blob).hexdigest())
+            self.assertEqual(item["size"], len(blob))
+
+        assembler = support.load("assemble_images", support.REPO / "installer/lib/assemble_images.py")
+        assembler.REPO = self.tmp
+        self.put(self.tmp / "firmware/manifest.json", self.manifest.read_bytes())
+        package = self.tmp / "package"
+        for name, data in files.items():
+            self.put(package / name, data)
+        root = self.tmp / "root"
+        self.put(root / share / "early-firmware-base.list", b"base.x\n")
+        self.put(root / "usr/lib/firmware/base.x", b"base")
+        required = assembler.merge_firmware(root, package)
+        self.assertEqual(set(required), {f"usr/lib/firmware/{n}" for n in [*expected, "base.x"]})
+        segment = package / f"usr/lib/firmware/{ERHAI}/adsp.b24"
+        segment.write_bytes(MODEM.upper())
+        with self.assertRaisesRegex(ValueError, "manifest differs"):
+            assembler.merge_firmware(root, package)
+        segment.write_bytes(MODEM)
+        manifest["files"][0]["sha256"] = "0" * 64
+        (package / share / "firmware-manifest.json").write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, "manifest differs"):
+            assembler.merge_firmware(root, package)
+
+    def test_modem_rejects_missing_or_malformed_segments_without_fallback(self):
+        image = self.modem_inputs()
+        self.put(self.rom / "modem/image/adsp.b24", MODEM)
+        args = ("--rom-dir", self.rom, "--modem-dir", image, "--upstream-dir", self.tmp / "mirror")
+        for name, replacement, error in (
+            ("adsp.b24", None, "missing adsp.b24"),
+            ("cdsp.b03", b"short", "wrong size for cdsp.b03"),
+            ("cdsp_dtb.b02", None, "missing cdsp_dtb.b02"),
+            ("adsp_dtb.mdt", b"invalid", "ELF32"),
+            ("adsp.mdt", (image / "adsp.mdt").read_bytes()[:64], "program header table"),
+            ("battmgr.jsn", None, "missing battmgr.jsn"),
+            ("soccp.mbn", b"", "empty modem file"),
+        ):
+            with self.subTest(name=name):
+                path = image / name
+                original = path.read_bytes()
+                path.unlink()
+                if replacement is not None:
+                    path.write_bytes(replacement)
+                self.refused(error, *args)
+                path.write_bytes(original)
+        (image / "adsp.b24").unlink()
+        (image / "adsp.b24").symlink_to(self.rom / "modem/image/adsp.b24")
+        self.refused("unsafe modem file", *args)
+
+    def test_modem_preserves_rom_checks(self):
+        image = self.modem_inputs()
+        args = ("--rom-dir", self.rom, "--modem-dir", image)
+        (self.rom / "vendor/firmware/dsp.x").write_bytes(VENDOR.upper())
+        self.refused("SHA-256 does not match", *args)
+        (self.rom / "vendor/firmware/dsp.x").write_bytes(VENDOR)
+        result = self.build(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_modem_distinguishes_embedded_and_external_hash_segments(self):
+        image = self.modem_inputs()
+        args = ("--rom-dir", self.rom, "--modem-dir", image)
+        (image / "adsp.b26").unlink()
+        mdt = image / "adsp.mdt"
+        original = mdt.read_bytes()
+        mdt.write_bytes(original[:-4])
+        self.refused("missing adsp.b26", *args)
+        mdt.write_bytes(original)
+        (image / "adsps.jsn").unlink()
+        result = self.build(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        early = self.package()[1]["usr/share/opd2413/early-firmware.list"]
+        self.assertNotIn(b"adsp.b26", early)
+        self.assertNotIn(b"adsps.jsn", early)
+        self.assertIn(b"adsp.b24", early)
 
     def test_refuses_wrong_or_missing_files(self):
         path = self.rom / "vendor/firmware/dsp.x"

@@ -38,6 +38,7 @@ def load_script(name, relative):
 
 boot = load_script("stage_boot", "packages/opd2413-device/src/bin/opd2413-stage-boot")
 fw = load_script("firmware", "firmware/lib/local_firmware_pkg.py")
+sparse = load_script("android_sparse", "installer/lib/android_sparse.py")
 
 
 def image_size(value):
@@ -138,18 +139,23 @@ def merge_firmware(root, package):
         raise ValueError("expected an opd2413-firmware package")
     manifest = fw.load_manifest(REPO / "firmware/manifest.json")
     embedded = inside(package, f"{SHARE}/firmware-manifest.json")
-    if json.loads(embedded.read_bytes()) != manifest:
+    supplied = json.loads(embedded.read_bytes())
+    vendor = {}
+    sources = supplied.get("sources") if isinstance(supplied, dict) else None
+    if isinstance(sources, dict) and fw.MODEM_SOURCE in sources:
+        # Reconstruct the permitted local override without trusting package paths.
+        manifest, vendor = fw.device_modem(inside(package, f"{FIRMWARE}/{fw.MODEM_DIR}"), manifest)
+    if supplied != manifest:
         raise ValueError("firmware manifest differs from the repository lock")
     early = inside(package, f"{SHARE}/early-firmware.list")
     if early.read_bytes() != fw.early_list(manifest):
         raise ValueError("early-firmware.list differs from the firmware manifest")
 
-    vendor = {}
     for item in manifest["files"]:
         name = item["install"]
         if manifest["sources"][item["source"]]["type"] == "package":
             fw.verify(item, unpack_firmware(firmware_file(root, name)))
-        else:
+        elif name not in vendor:
             vendor[name] = fw.read_inside(package, f"{FIRMWARE}/{name}")
 
     # --stock-wifi-board replaces exactly two entries with a deterministic encoding.
@@ -321,9 +327,9 @@ def check_ext4(image, tree):
             raise ValueError(f"ext4 readback failed: /boot/{name}")
 
 
-def write_sums(out):
+def write_sums(out, names=IMAGES):
     with (out / "SHA256SUMS").open("x", encoding="ascii", newline="\n") as sums:
-        for name in IMAGES:
+        for name in names:
             digest = hashlib.sha256()
             with (out / name).open("rb") as stream:
                 while block := stream.read(1024 * 1024):
@@ -333,6 +339,10 @@ def write_sums(out):
 
 def build_images(args, work, output):
     ext, data = [output / name for name in IMAGES]
+    names = list(IMAGES)
+    if args.sparse:
+        for size in (args.rootfs_size, args.data_size):
+            sparse.block_count(size)
     tree = work / "ext4"
     rootdir = work / "data"
     commands = [
@@ -342,6 +352,10 @@ def build_images(args, work, output):
     ]
     for image, size, command in zip((ext, data), (args.rootfs_size, args.data_size), commands):
         print(f"{image.name} ({size} bytes)  {shlex.join(map(str, command))}", flush=True)
+        if args.sparse:
+            encoded = image.with_suffix(".sparse.img")
+            print(f"Android sparse v1: {encoded.name} ({size} logical bytes)")
+            names.append(encoded.name)
         if args.dry_run:
             continue
         # Never format a caller-supplied device or existing image.
@@ -357,8 +371,12 @@ def build_images(args, work, output):
                 stream.seek(0x10040)
                 if stream.read(8) != b"_BHRfS_M":
                     raise ValueError("invalid Btrfs superblock")
+        if args.sparse:
+            with image.open("rb") as source, encoded.open("xb") as dest:
+                sparse.encode(source, dest, size)
     if not args.dry_run:
-        write_sums(output)
+        write_sums(output, names)
+    return names
 
 
 def assemble(args, work):
@@ -410,8 +428,8 @@ def assemble(args, work):
     args.out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.out_dir, prefix=".assemble.") as temp:
         output = Path(temp)
-        build_images(args, work, output)
-        for name in (*IMAGES, "SHA256SUMS"):
+        names = build_images(args, work, output)
+        for name in (*names, "SHA256SUMS"):
             os.replace(output / name, args.out_dir / name)
     print(f"Local only, do not share: {args.out_dir}/SHA256SUMS")
 
@@ -430,6 +448,8 @@ def main():
     parser.add_argument("--rootfs-size", type=image_size, default="1G", help="ext4 size (default 1G)")
     parser.add_argument("--data-size", type=image_size, default="8G", help="Btrfs size (default 8G)")
     parser.add_argument("--initrd", type=Path)
+    parser.add_argument("--sparse", action="store_true",
+                        help="also emit Android sparse v1 *.sparse.img files for Windows fastboot")
     parser.add_argument("--cmdline")
     parser.add_argument("--dry-run", action="store_true",
                         help="extract and verify inputs without chroot or filesystem tools")

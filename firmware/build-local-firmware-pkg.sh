@@ -5,12 +5,17 @@
 # entitled to use. The result contains proprietary files: do not share it.
 #
 #   build-local-firmware-pkg.sh --rom-dir DIR --fetch-rocknix
+#   build-local-firmware-pkg.sh --modem-dir DIR --fetch-upstream
 #   build-local-firmware-pkg.sh --adb --fetch-rocknix
 #   build-local-firmware-pkg.sh --extra-dir DIR --check-coverage
 #
 # --rom-dir DIR       unpacked official ROM: modem.img, vendor.img, odm.img,
 #                     dtbo.img and bluetooth.img, or directories modem/, vendor/
 #                     and so on with their contents
+# --modem-dir DIR     use this tablet's read-only modem_a mount or extracted
+#                     image/ for both DSPs, their metadata and SoCCP. Check
+#                     split ELF segments and record local sizes and SHA-256.
+#                     No fallback for this set. Supply other files as usual.
 # --adb               read the same files from your rooted tablet running
 #                     ColorOS. Only reads; nothing is written to the tablet.
 #                     Set ANDROID_SERIAL if several devices are connected.
@@ -26,8 +31,8 @@
 # --work DIR          scratch space, emptied at the end (default: a new
 #                     directory in work/; vendor.img needs a few GB)
 #
-# Every file must match the size and SHA-256 in manifest.json; one mismatch
-# aborts the build. Needs python3 and zstd, plus fsck.erofs (erofs-utils) for
+# Outside the explicit --modem-dir set, every file must match the size and
+# SHA-256 in manifest.json. Needs python3 and zstd, plus fsck.erofs (erofs-utils) for
 # .img files of vendor and odm, mcopy (mtools) for modem and bluetooth, and
 # adb for --adb. Works on any Linux distribution, including WSL2.
 set -euo pipefail

@@ -61,6 +61,8 @@ $mock = @{
     Devices = @("$serial fastboot")
     Vars = $good.Clone()
     FailAt = ''
+    FlashOutput = @()
+    FlashExit = 0
 }
 function fastboot.exe {
     $mock.Calls.Add(($args -join ' '))
@@ -68,6 +70,11 @@ function fastboot.exe {
     if ($args[0] -eq 'devices') { return $mock.Devices }
     if ($args[0] -cne '-s' -or $args[1] -cne $serial) { throw 'Unexpected device selection' }
     if ($args[2] -eq $mock.FailAt) { $global:LASTEXITCODE = 1; return }
+    if ($args[2] -eq '-S') {
+        foreach ($line in $mock.FlashOutput) { Write-Error $line }
+        $global:LASTEXITCODE = $mock.FlashExit
+        return
+    }
     if ($args[2] -eq 'getvar') {
         $key = $args[3]
         "(bootloader) $($key): $($mock.Vars[$key])"
@@ -194,10 +201,33 @@ try {
     Assert-Calls $expected 'Continued after failed erase'
     $mock.FailAt = ''
     Set-Content -LiteralPath $manifest -Encoding ASCII -Value $rootSum, $dataSum
-    & $flasher @both @executeArgs -SparseSize 128M *> $null
-    $expected += @("-s $serial -S 128M flash linux_data $data",
-        "-s $serial erase linux_rootfs", "-s $serial -S 128M flash linux_rootfs $root")
+    $mock.FlashOutput = @(
+        "Fetching super (offset=0, size=100000)             FAILED (fetch:super:0x00000000:0x00100000 request failed: remote: 'unknown command')",
+        'Failed to fetch first 1048576 bytes of super partition',
+        'Finished. Total time: 1.000s'
+    )
+    $report = (& $flasher @both @executeArgs -SparseSize 128M *>&1 | Out-String)
+    Assert-True ($report.Contains('Failed to fetch first')) 'Lost fetch:super warning'
+    $throughData = $expected + @("-s $serial -S 128M flash linux_data $data")
+    $expected = $throughData + @("-s $serial erase linux_rootfs", "-s $serial -S 128M flash linux_rootfs $root")
     Assert-Calls $expected 'Unexpected write sequence'
+    foreach ($code in 0, -1073740791) {
+        $mock.FlashExit = $code
+        $diagnostic = if ($code -eq 0) { '  FAILED (remote: denied)' } else { 'Sending stopped' }
+        $mock.FlashOutput = @('Sending data', $diagnostic)
+        $messages = [Collections.Generic.List[string]]::new()
+        try {
+            & $flasher @both @executeArgs -SparseSize 128M *>&1 | ForEach-Object { $messages.Add($_.ToString()) }
+            throw 'Expected fastboot failure'
+        } catch {
+            Assert-True ($_.Exception.Message.Contains("fastboot failed (exit $code)")) 'Wrong failure or exit code'
+        }
+        foreach ($line in $mock.FlashOutput) {
+            Assert-True ($messages.Contains($line)) 'Missing fastboot diagnostics before failure'
+        }
+        Assert-Calls $throughData 'Continued after failed data flash'
+    }
+    Write-Output 'ok: fetch:super warnings, zero-exit FAILED and nonzero exit diagnostics'
     Write-Output 'ok: mocked execution guards, confirmation, abort and partition allowlist'
 } finally {
     $env:PATH = $oldPath

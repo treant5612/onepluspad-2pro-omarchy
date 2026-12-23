@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import support
@@ -54,6 +55,7 @@ class AssembleImages(unittest.TestCase):
         # Exercise the real CLI against a synthetic repository lock. The CLI never
         # accepts a replacement manifest from the package or command line.
         for name in ("installer/assemble-images.sh", "installer/lib/assemble_images.py",
+                     "installer/lib/android_sparse.py",
                      "packages/opd2413-device/src/bin/opd2413-stage-boot",
                      "firmware/lib/local_firmware_pkg.py"):
             target = self.tmp / name
@@ -258,6 +260,27 @@ class AssembleImages(unittest.TestCase):
             match = re.fullmatch(pattern, line)
             self.assertIsNotNone(match)
             self.assertEqual(match.groups(), (hashlib.sha256(name.encode()).hexdigest(), name))
+
+    def test_sparse_preview_and_checksums(self):
+        plan = self.preview("--sparse", "--data-size", "16G")
+        self.assertIn("linux_data.sparse.img (17179869184 logical bytes)", plan)
+        self.assertIn("linux_rootfs.sparse.img", plan)
+        self.preview("--sparse", "--data-size", "4097", failure="4096-byte")
+
+        def format_image(command, check):
+            if command[0] == "mkfs.btrfs":
+                with command[-1].open("r+b") as image:
+                    image.seek(0x10040)
+                    image.write(b"_BHRfS_M")
+
+        args = SimpleNamespace(sparse=True, rootfs_size=4096, data_size=131072, dry_run=False)
+        with patch.object(assembler.subprocess, "run", format_image), patch.object(assembler, "check_ext4"):
+            names = assembler.build_images(args, self.tmp, self.tmp)
+        self.assertEqual(names, ["linux_rootfs.img", "linux_data.img",
+                                 "linux_rootfs.sparse.img", "linux_data.sparse.img"])
+        expected = "".join(f"{hashlib.sha256((self.tmp / name).read_bytes()).hexdigest()}  {name}\n"
+                           for name in names)
+        self.assertEqual((self.tmp / "SHA256SUMS").read_bytes(), expected.encode())
 
 
 if __name__ == "__main__":

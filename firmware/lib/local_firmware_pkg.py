@@ -174,6 +174,98 @@ def read_available(root: Path, members: list[str]) -> dict[str, bytes]:
     return {m: read_inside(root, m) for m in members if os.path.lexists(root / m)}
 
 
+# --- Device-matched split DSP images -----------------------------------------
+
+MODEM_DIR = "qcom/sm8750/erhai"
+MODEM_SOURCE = "device-modem"
+DSP_IMAGES = ("adsp", "adsp_dtb", "cdsp", "cdsp_dtb")
+MODEM_FILES = {"adspr.jsn", "adsps.jsn", "adspua.jsn", "battmgr.jsn", "cdspr.jsn", "soccp.mbn"}
+DSP_FILE = re.compile(r"[ac]dsp(?:_dtb)?\.(?:mdt|b[0-9]{2})")
+
+
+def modem_filename(name: str) -> bool:
+    return name in MODEM_FILES or DSP_FILE.fullmatch(name) is not None
+
+
+def validate_mdt(stem: str, files: dict[str, bytes]) -> None:
+    """Check split ELF32 segments by program-header index, including numbering gaps."""
+    name = f"{stem}.mdt"
+    data = files.get(name)
+    if not data:
+        raise BuildError(f"missing {name}")
+    if len(data) < 52 or data[:6] != b"\x7fELF\x01\x01":
+        raise BuildError(f"{name}: expected little-endian ELF32")
+    offset, = struct.unpack_from("<I", data, 28)
+    stride, count = struct.unpack_from("<HH", data, 42)
+    if offset < 52 or stride != 32 or not 0 < count <= 100 or offset + stride * count > len(data):
+        raise BuildError(f"{name}: invalid ELF program header table")
+    header_size, = struct.unpack_from("<I", data, offset + 16)  # first p_filesz
+    loaded = False
+    for index in range(count):
+        kind, start, _, _, size, memsize, flags, _ = struct.unpack_from("<8I", data, offset + stride * index)
+        segment = f"{stem}.b{index:02d}"
+        # The Qualcomm loader skips BSS and non-loadable headers. A hash may
+        # already be packed after the ELF header in the MDT.
+        is_hash = (flags & 0x07000000) == 0x02000000
+        if is_hash:
+            required = start + size > len(data) and header_size + size != len(data)
+        elif kind == 1 and size:  # PT_LOAD with file data
+            if size > memsize:
+                raise BuildError(f"{name}: {segment} exceeds its memory size")
+            loaded = True
+            required = True
+        else:
+            required = False
+        if required and segment not in files:
+            raise BuildError(f"{name}: missing {segment}")
+        if segment in files and len(files[segment]) != size:
+            raise BuildError(f"{name}: wrong size for {segment}, expected {size}")
+    if not loaded:
+        raise BuildError(f"{name}: no file-backed loadable segments")
+    for segment in files:
+        if segment.startswith(f"{stem}.b") and int(segment[-2:]) >= count:
+            raise BuildError(f"{name}: unexpected {segment}")
+
+
+def device_modem(directory: Path, manifest: dict) -> tuple[dict, dict[str, bytes]]:
+    """Rebuild only the allowlisted modem entries from one local image directory."""
+    files = {}
+    for path in directory.iterdir():
+        name = path.name.lower()
+        if not modem_filename(name):
+            continue
+        if name in files or path.is_symlink() or not path.is_file():
+            raise BuildError(f"ambiguous or unsafe modem file: {name}")
+        files[name] = read_inside(directory, path.name)
+        if not files[name]:
+            raise BuildError(f"empty modem file: {name}")
+    for stem in DSP_IMAGES:
+        validate_mdt(stem, files)
+    for name in ("soccp.mbn", "battmgr.jsn"):
+        if name not in files:
+            raise BuildError(f"missing {name}")
+
+    sources = {**manifest["sources"], MODEM_SOURCE: {"type": "device-partition", "version": "modem_a"}}
+    items = []
+    for item in manifest["files"]:
+        folder, _, name = item["install"].rpartition("/")
+        if item.get("source_partition") == "modem" and folder == MODEM_DIR and modem_filename(name):
+            continue
+        items.append(item)
+    payload = {}
+    for name, data in sorted(files.items()):
+        install = f"{MODEM_DIR}/{name}"
+        category = "cdsp" if name.startswith("cdsp") else "adsp"
+        if name == "soccp.mbn":
+            category = "soccp"
+        items.append({"install": install, "category": category, "source": MODEM_SOURCE,
+                      "source_partition": "modem", "source_path": f"image/{name}",
+                      "size": len(data), "sha256": sha256(data), "initramfs": True,
+                      "license": "LicenseRef-Proprietary"})
+        payload[install] = data
+    return {**manifest, "sources": sources, "files": items}, payload
+
+
 def unpack(partition: str, image: Path, dest: Path, members: list[str]) -> None:
     with open(image, "rb") as fp:
         if fp.read(4) == b"\x3a\xff\x26\xed":
@@ -475,7 +567,8 @@ def write_package(path: Path, version: str, content: dict[str, bytes]) -> None:
     os.replace(partial, path)
 
 
-def collect(args: argparse.Namespace, manifest: dict, work: Path) -> dict[str, bytes]:
+def collect(args: argparse.Namespace, manifest: dict, work: Path,
+            modem: dict[str, bytes] | None = None) -> dict[str, bytes]:
     reader = None
     if args.adb:
         reader = Adb(work)
@@ -484,7 +577,8 @@ def collect(args: argparse.Namespace, manifest: dict, work: Path) -> dict[str, b
     sources = manifest["sources"]
     items = [item for item in manifest["files"]
              if args.check_coverage or sources[item["source"]]["type"] != "package"]
-    files = extra_files(args.extra_dir, items)
+    files = dict(modem or {})
+    files.update(extra_files(args.extra_dir, [i for i in items if i["install"] not in files]))
     partitions: dict[str, list[dict]] = {}
     for item in items:
         name = item["install"]
@@ -544,6 +638,7 @@ def main() -> int:
     origin = parser.add_mutually_exclusive_group()
     origin.add_argument("--rom-dir", type=Path)
     origin.add_argument("--adb", action="store_true")
+    parser.add_argument("--modem-dir", type=Path, help="read-only modem_a mount or extracted image/ directory")
     wifi = parser.add_mutually_exclusive_group()
     wifi.add_argument("--fetch-rocknix", action="store_true")
     wifi.add_argument("--rocknix-dir", type=Path)
@@ -564,8 +659,17 @@ def main() -> int:
         manifest = load_manifest(manifest_path)
         scratch = args.work or args.repo / "work"
         scratch.mkdir(parents=True, exist_ok=True)
+        modem = None
+        if args.modem_dir:
+            directory = args.modem_dir
+            if (directory / "image").is_symlink():
+                raise BuildError("unsafe modem image directory")
+            if (directory / "image").is_dir():
+                directory = directory / "image"
+            manifest, modem = device_modem(directory, manifest)
+            log(f"using {len(modem)} device modem files with local hashes")
         with tempfile.TemporaryDirectory(prefix="firmware.", dir=scratch) as tmp:
-            files = collect(args, manifest, Path(tmp))
+            files = collect(args, manifest, Path(tmp), modem)
         if args.check_coverage:
             return 0
         version = package_version(manifest)
@@ -576,7 +680,9 @@ def main() -> int:
 
         content = {f"usr/lib/firmware/{name}": data for name, data in files.items()}
         content["usr/share/opd2413/early-firmware.list"] = early_list(manifest)
-        content["usr/share/opd2413/firmware-manifest.json"] = manifest_path.read_bytes()
+        content["usr/share/opd2413/firmware-manifest.json"] = (
+            (json.dumps(manifest, indent=2) + "\n").encode() if modem else manifest_path.read_bytes()
+        )
         content["usr/share/licenses/opd2413-firmware/LICENSE"] = LICENSE_TEXT.encode()
 
         out = args.out or args.repo / "out"

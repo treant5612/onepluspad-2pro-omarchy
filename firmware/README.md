@@ -22,6 +22,7 @@
 | GPU SQE / GMU / AQE | `qcom/gen80000_sqe.fw`、`gen80000_gmu.bin`、`gen80000_aqe.fw` | linux-firmware | 必需 |
 | 触控 | `novatek/nt36536-xn242.bin` | 原厂 `dtbo`（嵌在 overlay 属性中） | 必需 |
 | ADSP | `qcom/sm8750/erhai/adsp.*`、`adsp_dtb.*` | 原厂 `modem` | 必需 |
+| DSP 服务描述 | `qcom/sm8750/erhai/` 下的 `adspr.jsn`、`adsps.jsn`、`adspua.jsn`、`battmgr.jsn`、`cdspr.jsn` | 本机 `modem_a` | 使用 `--modem-dir` 时加入 |
 | CDSP | `qcom/sm8750/erhai/cdsp.*`、`cdsp_dtb.*` | 原厂 `modem` | 必需 |
 | SoCCP | `qcom/sm8750/erhai/soccp.mbn` | 原厂 `modem` | 必需 |
 | 功放配置 | `awinic/erhai/aw88261_acf.bin` | 原厂 `odm` | 必需 |
@@ -34,7 +35,23 @@
 - 锁定的上游配置中 `ath12k` 与蓝牙均为内建（`=y`），因此目前 Wi-Fi 和蓝牙固件也须进入 initramfs。
 - zap 必须使用原厂签名的版本。据上游说明，linux-firmware 中的 SM8750 zap 使用高通测试根签名，会被本机 TZ 拒绝。
 - Wi-Fi 固件默认来自 ROCKNIX，其板级数据属于另一款设备（[TD-002](../docs/TECH-DEBT.md)）。
-- 完整列表见 [`manifest.json`](manifest.json)；其中 `initramfs` 为真的文件会写入 `early-firmware.list`，任何一个缺失都会中止 initramfs 生成。
+- 默认列表见 [`manifest.json`](manifest.json)。包内清单中 `initramfs` 为真的文件会写入 `early-firmware.list`，任何一个缺失都会中止 initramfs 生成。
+
+## 优先使用本机 modem_a
+
+不同 ColorOS 版本的 ADSP 固件可能被本机 `tz_a` 拒绝，日志会出现 `error -22 setting up firmware qcom/sm8750/erhai/adsp.mdt`。ADSP 离线会影响电池管理（`qcom_battmgr`）、音频和霍尔盖传感器供电，可能导致 `gpio97` 持续为低电平、约每 27 秒循环挂起。请使用这台平板与当前系统配套的固件，不要写入或替换 `modem_a` 或 `tz_a`。
+
+将 `--modem-dir` 指向**只读挂载的本机 `modem_a` 根目录**或从该分区提取的 **`image/` 目录**。工具只读目录，不挂载或写入分区。其余文件仍须另行提供，例如：
+
+```sh
+./firmware/build-local-firmware-pkg.sh --modem-dir /mnt/modem_a --fetch-upstream
+./firmware/build-local-firmware-pkg.sh --modem-dir /path/to/modem_a/image \
+  --rom-dir /path/to/rom --fetch-rocknix
+```
+
+工具在一个目录中查找 `adsp`、`adsp_dtb`、`cdsp`、`cdsp_dtb` 四组 `.mdt` 和 `.bNN`，按 ELF32 程序头的索引和文件大小校验分段。只有内存占用、没有文件内容的段无需文件，因此某个版本可能有 `adsp.b24` 而没有 `adsp.b25`。还需 `soccp.mbn` 和 `battmgr.jsn`。上表中其余四个服务描述文件按实际存在情况收录。必需文件缺失或分段大小不符时中止，不从其他来源拼凑。
+
+这些文件安装到 `/usr/lib/firmware/qcom/sm8750/erhai/`。包内 `/usr/share/opd2413/firmware-manifest.json` 记录本地大小和 SHA-256，`early-firmware.list` 使用实际文件名。组装镜像时会重新校验分段和清单。**本地哈希只能检查内容一致性，不能证明来源或版本匹配。** 请仅使用可信的本机提取物和自己生成的包。更换固件后须重新生成 initramfs。
 
 ## 本地生成固件包
 
@@ -52,7 +69,7 @@
 ./firmware/build-local-firmware-pkg.sh --extra-dir vendor/erhai --fetch-upstream
 ```
 
-- 支持的 ROM 版本为 `OPD2413_11.C.34_1340_202607031844`。每个文件都必须与 [`manifest.json`](manifest.json) 的大小和 SHA-256 一致，否则中止。
+- 默认锁定 ROM `OPD2413_11.C.34_1340_202607031844`。除显式指定的本机 modem 文件外，所有输入仍须符合 [`manifest.json`](manifest.json) 的大小和 SHA-256。
 - `--adb` 只执行 `getprop`、`id` 与 `cat`，不写平板。此方式尚未在真机上试过。
 - `--fetch-rocknix` 从锁定提交下载 Wi-Fi 固件，也可用 `--rocknix-dir` 指定本地副本。
 - `--extra-dir` 可重复，递归查找安装名或原始文件名。即使同名，也只接受大小和 SHA-256 均匹配的文件。

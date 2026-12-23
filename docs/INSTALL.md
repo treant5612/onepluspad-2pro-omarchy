@@ -1,6 +1,6 @@
 # 安装
 
-> **目前无法安装。** 根文件系统的构建脚本已编写，但从未完整运行；本地镜像组装工具尚未合入；没有任何步骤在平板上验证过。本文说明前提与 M2 的流程设计，不要据此操作设备。
+> **完整安装流程仍待验证。** 本文说明前提与 M2 的流程设计，不要仅凭本文操作设备。
 
 ## 安全警告
 
@@ -21,7 +21,7 @@
 | 固件 | 用户自行提供有权使用的官方 ROM，或读取自己的设备 |
 | 恢复 | 已备份 GPT 与 `boot_a`、`init_boot_a`、`vendor_boot_a`，并了解上游恢复流程 |
 
-固件清单对应 ROM `OPD2413_11.C.34_1340_202607031844`，其他版本会被打包工具拒绝。
+固件清单对应 ROM `OPD2413_11.C.34_1340_202607031844`。建议通过 [`--modem-dir`](../firmware/README.md#优先使用本机-modem_a) 提供与本机 `tz_a` 匹配的 DSP 和 SoCCP 固件，其余输入仍按清单校验。
 
 ## 与 UniXNU 布局的关系
 
@@ -47,7 +47,7 @@ CI（公开）                    用户的电脑（仅限本机）             
 |---|---|---|
 | 1. 基础 rootfs | `installer/rootfs/build-base-rootfs.sh`、`build-rootfs.yml` | `开发中`，未完整运行 |
 | 2. 固件包 | `firmware/build-local-firmware-pkg.sh` | `离线通过` |
-| 3. 组装镜像 | `installer/assemble-images.sh` | 尚未合入 |
+| 3. 组装镜像 | `installer/assemble-images.sh` | 开发中 |
 | 4. 写入 | `installer/host-win/flash-linux-partitions.ps1` | 未经真机验证 |
 | 5. 首次启动 | UniXNU 菜单 | 待验证 |
 
@@ -82,6 +82,18 @@ sudo installer/rootfs/build-base-rootfs.sh --profile minimal
 3. 创建 ext4 镜像，用 `opd2413-stage-boot --offline` 写入 `/boot/erhai`。
 4. `minimal`：创建用户并写入 SSH 公钥，以及 Wi-Fi 配置，否则无法登录。`omarchy` 由首次启动时的向导创建用户。
 5. 输出 `linux_data.img`、`linux_rootfs.img` 与 `SHA256SUMS`。
+
+**Windows fastboot 推荐使用 `--sparse`。** 在 OPD2413 上，Windows `fastboot.exe 37.0.3` 写入 16 GiB 原始 `linux_data.img` 时，即使指定 `-S 256M` 也可能以 `0xC0000409` 退出。预先编码为 Android sparse v1 可避开这条转换路径。先在 Linux 或 WSL2 预检：
+
+```sh
+./installer/assemble-images.sh --base-rootfs out/base.tar.zst \
+  --firmware-pkg out/opd2413-firmware-*.pkg.tar.zst --work ~/work \
+  --data-size 16G --sparse --dry-run
+```
+
+正式组装的依赖和权限见[离线组装说明](../firmware/README.md#离线组装镜像)。`--sparse` 保留原始镜像，额外生成 `out/images/linux_data.sparse.img` 和 `out/images/linux_rootfs.sparse.img`。组装器按 4 KiB 块、每段最多 4 MiB 编码，纯零段使用显式填零的 FILL，其余用 RAW，避免跳过旧分区中的残留内容。展开后的逻辑大小不变。
+
+在 Windows 预览和写入时，将 `-DataImage` 和 `-RootfsImage` 分别指向这两个 **`.sparse.img`** 文件，`-Sha256File` 指向同次组装的 `out/images/SHA256SUMS`，其中包含原始和 sparse 镜像的校验值。若复用输出目录，以本次清单为准。
 
 ### 4. 写入
 

@@ -16,11 +16,14 @@ function Invoke-Fastboot {
     $ErrorActionPreference = 'Continue'
     $PSNativeCommandUseErrorActionPreference = $false
     $global:LASTEXITCODE = $null
-    $lines = & $command @Arguments 2>&1
-    if ($LASTEXITCODE -ne 0 -or ($lines -match '^\s*FAILED\b')) {
+    $output = & $command @Arguments 2>&1
+    $lines = @(foreach ($line in $output) { $line.ToString() -split '\r?\n' })
+    # fetch:super may report "Failed to fetch ..." before a successful flash.
+    if ($LASTEXITCODE -ne 0 -or ($lines -cmatch '^\s*FAILED\b')) {
+        foreach ($line in $lines) { Write-Host $line }
         throw "fastboot failed (exit $LASTEXITCODE). Stopping immediately."
     }
-    foreach ($line in $lines) { $line.ToString() -split '\r?\n' }
+    $lines
 }
 
 function Test-Bootloader {
