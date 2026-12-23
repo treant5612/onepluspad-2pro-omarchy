@@ -1,3 +1,4 @@
+<!-- # SPDX-License-Identifier: MIT -->
 # 固件
 
 本仓库**不含任何固件二进制**，只保存说明与清单格式。固件由用户在本机提取，只在本机使用。
@@ -45,12 +46,30 @@
 
 # 或读取运行 ColorOS 且已 root 的平板
 ./firmware/build-local-firmware-pkg.sh --adb --fetch-rocknix
+
+# 先离线检查多个本地目录，再按需联网补齐缺项
+./firmware/build-local-firmware-pkg.sh --extra-dir vendor/erhai --extra-dir other --check-coverage
+./firmware/build-local-firmware-pkg.sh --extra-dir vendor/erhai --fetch-upstream
 ```
 
 - 支持的 ROM 版本为 `OPD2413_11.C.34_1340_202607031844`。每个文件都必须与 [`manifest.json`](manifest.json) 的大小和 SHA-256 一致，否则中止。
 - `--adb` 只执行 `getprop`、`id` 与 `cat`，不写平板。此方式尚未在真机上试过。
 - `--fetch-rocknix` 从锁定提交下载 Wi-Fi 固件，也可用 `--rocknix-dir` 指定本地副本。
+- `--extra-dir` 可重复，递归查找安装名或原始文件名。即使同名，也只接受大小和 SHA-256 均匹配的文件。
+- `--fetch-upstream` 仅按需从 `yzddmr6/onepluspad-2pro-mainline` 的 `c0285888fde6e0a6e980d8f86f8dc9eef89f9d1a` 下载缺少的厂商文件，校验后存入 `cache/upstream-firmware/`。用 `--upstream-dir` 指定本地仓库或其 `packaging/firmware/` 目录可替代该下载。
+- `--check-coverage` 报告找到的数量和缺项，不生成包。缺项本身不影响报告退出码。默认离线，显式添加下载选项才联网。报告包含发行版提供的 `linux-firmware-qcom` 文件，打包时这些文件仍由基础系统提供。
 - `--stock-wifi-board` 改用原厂 Wi-Fi 板级数据，未经设备验证。
 - 需要 `python3`、`zstd`、`erofs-utils`、`mtools`；`--adb` 另需 `adb`。其他选项见 `--help`。
 
-结果为 `out/opd2413-firmware-*.pkg.tar.zst`，在平板上用 `pacman -U` 安装。它含专有固件，**只供本机使用，不得分享或上传**。`work/` 与 `out/` 已被 Git 忽略。
+结果为 `out/opd2413-firmware-*.pkg.tar.zst`，可用 `pacman -U` 安装或交给 `installer/assemble-images.sh`。下载缓存和产物仅保存在 Git 忽略的 `cache/` 和 `out/` 中，临时目录位于 `work/`。**固件、软件包、initramfs 和含固件的镜像只供本机使用，严禁提交、分享或上传。**
+
+## 离线组装镜像
+
+只使用可信的 CI 基础系统。先在 Linux 或 WSL2 上预检，工作目录应位于支持 Linux 权限和符号链接的文件系统上。
+
+```sh
+./installer/assemble-images.sh --base-rootfs out/base.tar.zst \
+  --firmware-pkg out/opd2413-firmware-*.pkg.tar.zst --work ~/work --dry-run
+```
+
+预检需要 GNU tar、zstd 和 Python 3。正式组装时去掉 `--dry-run`，以 root 运行以保留文件属主，并安装 e2fsprogs 和支持 `--subvol` 的 btrfs-progs。默认在 chroot 中运行 mkinitcpio，跨架构时需注册静态 QEMU 的 AArch64 binfmt 处理器，也可用 `--initrd` 指定已包含早期固件的镜像。结果为 `out/images/` 中的两个镜像和 `SHA256SUMS`。

@@ -12,6 +12,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 import support
 
@@ -154,6 +155,69 @@ class FirmwarePackage(unittest.TestCase):
 
     def test_wifi_source_must_be_chosen(self):
         self.refused("--fetch-rocknix", "--rom-dir", self.rom)
+
+    def test_repeated_extra_dirs_and_same_basename(self):
+        a, b = self.tmp / "a", self.tmp / "b"
+        self.put(a / "nested/dsp.x", VENDOR.upper())
+        self.put(a / "ath/wifi.x", MODEM)
+        self.put(b / "more/dsp.x", VENDOR)
+        self.put(b / "touch.x", PANEL)
+        result = self.build("--extra-dir", a, "--extra-dir", b,
+                            "--rocknix-dir", self.tmp / "rocknix")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.package()[1]["usr/lib/firmware/qcom/dsp.x"], VENDOR)
+
+    def test_extra_dir_checks_size_and_digest(self):
+        self.write_manifest(self.files[:1])
+        for bad in (VENDOR.upper(), VENDOR + b"!"):
+            self.put(self.tmp / "extra/qcom/dsp.x", bad)
+            self.refused("SHA-256", "--extra-dir", self.tmp / "extra")
+
+    def test_upstream_mirror_only_fills_missing_files(self):
+        mirror = self.tmp / "mirror"
+        path = mirror / "packaging/firmware/ath/board.x"
+        self.put(path, WIFI.upper())
+        args = ("--rom-dir", self.rom, "--fetch-upstream", "--upstream-dir", mirror)
+        self.refused("SHA-256 does not match", *args)
+        self.put(path, WIFI)
+        result = self.build(*args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.package()[1]["usr/lib/firmware/ath/board.x"], WIFI)
+
+    def test_pinned_download_verifies_before_caching_and_on_reuse(self):
+        tool = support.load("pkg", BUILD.parent / "lib/local_firmware_pkg.py")
+        args = mock.Mock(repo=self.tmp, upstream_dir=None)
+        item = self.files[0]
+        cache = self.tmp / "cache/upstream-firmware/qcom/dsp.x"
+        with mock.patch.object(tool.urllib.request, "urlopen") as fetch, mock.patch.object(tool, "log"):
+            fetch.return_value = io.BytesIO(VENDOR.upper())
+            with self.assertRaises(tool.BuildError):
+                tool.upstream_file(args, item)
+            self.assertFalse(cache.exists())
+            fetch.return_value = io.BytesIO(VENDOR)
+            self.assertEqual(tool.upstream_file(args, item), VENDOR)
+            self.assertEqual(fetch.call_args.args[0].full_url,
+                             "https://raw.githubusercontent.com/yzddmr6/onepluspad-2pro-mainline/"
+                             "c0285888fde6e0a6e980d8f86f8dc9eef89f9d1a/packaging/firmware/qcom/dsp.x")
+            self.assertEqual(cache.read_bytes(), VENDOR)
+            cache.write_bytes(VENDOR.upper())
+            with self.assertRaises(tool.BuildError):
+                tool.upstream_file(args, item)
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_coverage_reports_partial_and_complete_without_packaging(self):
+        (self.rom / "modem/image/wifi.x").unlink()
+        result = self.build("--rom-dir", self.rom, "--check-coverage")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("found: 2, missing: 2", result.stdout)
+        self.assertIn("missing: ath/wifi.x", result.stdout)
+        self.assertIn("missing: ath/board.x", result.stdout)
+        self.put(self.tmp / "extra/wifi.x", MODEM)
+        result = self.build("--rom-dir", self.rom, "--extra-dir", self.tmp / "extra",
+                            "--rocknix-dir", self.tmp / "rocknix", "--check-coverage")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("found: 4, missing: 0", result.stdout)
+        self.assertFalse((self.tmp / "out").exists())
 
     def fake_adb(self, model="OPD2413", uid="0"):
         """An adb that serves self.rom, logs commands and refuses unknown ones."""

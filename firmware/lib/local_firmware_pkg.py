@@ -25,6 +25,10 @@ FAT_PARTITIONS = {"modem", "bluetooth"}
 EROFS_PARTITIONS = {"vendor", "odm"}
 # Read from a running tablet as files; the others are dumped as a whole.
 MOUNTED_PARTITIONS = {"vendor": "/vendor", "odm": "/odm"}
+UPSTREAM = (
+    "https://raw.githubusercontent.com/yzddmr6/onepluspad-2pro-mainline/"
+    "c0285888fde6e0a6e980d8f86f8dc9eef89f9d1a/packaging/firmware/"
+)
 
 WIFI = "ath12k/WCN7860/hw2.0"
 # ath12k-bdencoder (qca-swiss-army-knife 6df4dae3) produces the same bytes.
@@ -166,6 +170,10 @@ def read_inside(root: Path, relative: str) -> bytes:
     return path.read_bytes()
 
 
+def read_available(root: Path, members: list[str]) -> dict[str, bytes]:
+    return {m: read_inside(root, m) for m in members if os.path.lexists(root / m)}
+
+
 def unpack(partition: str, image: Path, dest: Path, members: list[str]) -> None:
     with open(image, "rb") as fp:
         if fp.read(4) == b"\x3a\xff\x26\xed":
@@ -207,13 +215,13 @@ class RomDir:
         if partition == "dtbo" and image:
             return dtbo_files(image.read_bytes(), items)
         if folder.is_dir():
-            return {m: read_inside(folder, m) for m in members}
+            return read_available(folder, members)
         if not image:
-            raise BuildError(f"{self.root} has neither {partition}.img nor {partition}/")
+            return {}
         dest = self.work / partition
         unpack(partition, image, dest, members)
         try:
-            return {m: read_inside(dest, m) for m in members}
+            return read_available(dest, members)
         finally:
             shutil.rmtree(dest, ignore_errors=True)
 
@@ -274,7 +282,7 @@ def dtbo_files(image: bytes, items: list[dict]) -> dict[str, bytes]:
     for item in items:
         values = dtbo_properties(image, item["source_path"])
         if not values:
-            raise BuildError(f"dtbo.img has no {item['source_path']}")
+            continue
         # Overlays for other panels may carry other versions of the property.
         files[item["source_path"]] = next(
             (v for v in values if sha256(v) == item["sha256"]), values[0]
@@ -293,13 +301,66 @@ def fetch_rocknix(source: dict, item: dict) -> bytes:
         f"https://raw.githubusercontent.com/{match.group(1)}/{source['version']}/"
         f"{item['source_path']}"
     )
-    log(f"downloading {item['source_path'].rsplit('/', 1)[1]}")
+    return download(url, item)
+
+
+def download(url: str, item: dict) -> bytes:
+    log(f"downloading {item['install']}")
     request = urllib.request.Request(url, headers={"User-Agent": "python-urllib"})
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
             return response.read(item["size"] + 1)
     except OSError as exc:
         raise BuildError(f"download failed: {url}: {exc}") from exc
+
+
+def upstream_file(args: argparse.Namespace, item: dict) -> bytes:
+    name = item["install"]
+    if args.upstream_dir:
+        mirror = args.upstream_dir
+        if (mirror / "packaging/firmware").is_dir():
+            mirror = mirror / "packaging/firmware"
+        return verify(item, read_inside(mirror, name))
+
+    cache = args.repo / "cache/upstream-firmware"
+    path = cache / name
+    if not path.resolve().is_relative_to(args.repo.resolve() / "cache/upstream-firmware"):
+        raise BuildError(f"unsafe cache path for {name}")
+    if path.is_file():
+        return verify(item, read_inside(cache, name))
+    data = verify(item, download(UPSTREAM + name, item))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        part = Path(tmp) / "download"
+        part.write_bytes(data)
+        os.replace(part, path)
+    return data
+
+
+def extra_files(roots: list[Path], items: list[dict]) -> dict[str, bytes]:
+    """A basename only narrows the search. Different regdb.bin files coexist."""
+    wanted = {}
+    for item in items:
+        for name in {Path(item[k]).name for k in ("install", "source_path")}:
+            wanted.setdefault(name, []).append(item)
+    files = {}
+    for root in roots:
+        if not root.is_dir():
+            raise BuildError(f"{root} is not a directory")
+        for folder, _, names in os.walk(root):
+            for name in wanted.keys() & set(names):
+                path = Path(folder) / name
+                if path.is_symlink() or not path.is_file():
+                    continue
+                for item in wanted[name]:
+                    key = item["install"]
+                    if key in files or path.stat().st_size != item["size"]:
+                        continue
+                    with path.open("rb") as fp:
+                        data = fp.read(item["size"] + 1)
+                    if len(data) == item["size"] and sha256(data) == item["sha256"]:
+                        files[key] = data
+    return files
 
 
 def pack_board(board: bytes, regdb: bytes) -> bytes:
@@ -415,43 +476,83 @@ def write_package(path: Path, version: str, content: dict[str, bytes]) -> None:
 
 
 def collect(args: argparse.Namespace, manifest: dict, work: Path) -> dict[str, bytes]:
-    reader = Adb(work) if args.adb else RomDir(args.rom_dir, work)
-    files: dict[str, bytes] = {}
+    reader = None
+    if args.adb:
+        reader = Adb(work)
+    elif args.rom_dir:
+        reader = RomDir(args.rom_dir, work)
+    sources = manifest["sources"]
+    items = [item for item in manifest["files"]
+             if args.check_coverage or sources[item["source"]]["type"] != "package"]
+    files = extra_files(args.extra_dir, items)
     partitions: dict[str, list[dict]] = {}
-    for item in manifest["files"]:
-        source = manifest["sources"][item["source"]]
-        if source["type"] == "stock-ota":
+    for item in items:
+        name = item["install"]
+        if name in files:
+            continue
+        source = sources[item["source"]]
+        if source["type"] == "stock-ota" and reader:
             partitions.setdefault(item["source_partition"], []).append(item)
         elif source["type"] == "git":
-            if args.rocknix_dir:
-                data = read_inside(args.rocknix_dir, item["source_path"])
-            elif args.fetch_rocknix:
-                data = fetch_rocknix(source, item)
-            else:
-                raise BuildError(
-                    f"{item['install']} comes from ROCKNIX: add --fetch-rocknix or --rocknix-dir"
-                )
-            files[item["install"]] = verify(item, data)
-        elif source["type"] != "package":
+            try:
+                if args.rocknix_dir and (args.rocknix_dir / item["source_path"]).is_file():
+                    files[name] = verify(item, read_inside(args.rocknix_dir, item["source_path"]))
+                elif args.fetch_rocknix:
+                    files[name] = verify(item, fetch_rocknix(source, item))
+            except BuildError as exc:
+                if not args.check_coverage:
+                    raise
+                log(str(exc))
+        elif source["type"] not in ("package", "stock-ota"):
             raise BuildError(f"cannot collect from a source of type {source['type']!r}")
-    for partition, items in sorted(partitions.items()):
-        found = reader.fetch(partition, items)
-        for item in items:
-            files[item["install"]] = verify(item, found[item["source_path"]])
-        log(f"{partition}: {len(items)} files verified")
+    for partition, group in sorted(partitions.items()):
+        found = reader.fetch(partition, group)
+        for item in group:
+            if item["source_path"] in found:
+                try:
+                    files[item["install"]] = verify(item, found[item["source_path"]])
+                except BuildError as exc:
+                    if not args.check_coverage:
+                        raise
+                    log(str(exc))
+
+    missing = []
+    for item in items:
+        name = item["install"]
+        kind = sources[item["source"]]["type"]
+        if name not in files and kind != "package" and (args.fetch_upstream or args.upstream_dir):
+            try:
+                files[name] = upstream_file(args, item)
+            except BuildError as exc:
+                if not args.check_coverage:
+                    raise
+                log(str(exc))
+        if name not in files:
+            if not args.check_coverage:
+                hint = " (try --fetch-rocknix or --rocknix-dir)" if kind == "git" else ""
+                raise BuildError(f"{name} not found with matching size and SHA-256{hint}")
+            missing.append(name)
+    if args.check_coverage:
+        log(f"found: {len(files)}, missing: {len(missing)}, total: {len(items)}")
+        for name in missing:
+            print(f"missing: {name}")
     return files
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="build-local-firmware-pkg.sh")
-    origin = parser.add_mutually_exclusive_group(required=True)
+    origin = parser.add_mutually_exclusive_group()
     origin.add_argument("--rom-dir", type=Path)
     origin.add_argument("--adb", action="store_true")
     wifi = parser.add_mutually_exclusive_group()
     wifi.add_argument("--fetch-rocknix", action="store_true")
     wifi.add_argument("--rocknix-dir", type=Path)
     parser.add_argument("--stock-wifi-board", action="store_true")
-    parser.add_argument("--out", type=Path)
+    parser.add_argument("--extra-dir", type=Path, action="append", default=[])
+    parser.add_argument("--fetch-upstream", action="store_true")
+    parser.add_argument("--upstream-dir", type=Path)
+    parser.add_argument("--check-coverage", action="store_true")
+    parser.add_argument("--out", "--out-dir", type=Path)
     parser.add_argument("--work", type=Path)
     parser.add_argument("--repo", type=Path, required=True, help=argparse.SUPPRESS)
     # Another manifest is only useful with synthetic files (tests).
@@ -461,11 +562,14 @@ def main() -> int:
     manifest_path = args.manifest or args.repo / "firmware/manifest.json"
     try:
         manifest = load_manifest(manifest_path)
-        version = package_version(manifest)
         scratch = args.work or args.repo / "work"
         scratch.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="firmware.", dir=scratch) as tmp:
             files = collect(args, manifest, Path(tmp))
+        if args.check_coverage:
+            return 0
+        version = package_version(manifest)
+        need_tool("zstd", "zstd")
         if args.stock_wifi_board:
             use_stock_board(files, check=args.manifest is None)
             log("using the tablet's own Wi-Fi board data")

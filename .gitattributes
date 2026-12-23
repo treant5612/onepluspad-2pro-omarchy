@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MIT
+* text=auto
+.gitattributes text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+PKGBUILD text eol=lf
+*.install text eol=lf
+*.hook text eol=lf
+*.conf text eol=lf
+*.service text eol=lf
+*.rules text eol=lf
+*.hwdb text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.preset text eol=lf
+*.list text eol=lf
+*.lua text eol=lf
+*.config text eol=lf
+packages/opd2413-device/src/bin/* text eol=lf
+packages/opd2413-device/src/lib/* text eol=lf
+packages/opd2413-device/src/mkinitcpio/* text eol=lf
+packages/opd2413-device/src/omarchy/* text eol=lf
+packages/opd2413-device/src/etc/cmdline.example text eol=lf
+packages/opd2413-omarchy/src/opd2413-check-rollback-sync text eol=lf
+*.ps1 text eol=lf

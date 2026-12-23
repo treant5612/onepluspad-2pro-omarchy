@@ -6,6 +6,7 @@
 #
 #   build-local-firmware-pkg.sh --rom-dir DIR --fetch-rocknix
 #   build-local-firmware-pkg.sh --adb --fetch-rocknix
+#   build-local-firmware-pkg.sh --extra-dir DIR --check-coverage
 #
 # --rom-dir DIR       unpacked official ROM: modem.img, vendor.img, odm.img,
 #                     dtbo.img and bluetooth.img, or directories modem/, vendor/
@@ -17,7 +18,11 @@
 # --rocknix-dir DIR   use a local checkout of ROCKNIX/extra-firmware instead
 # --stock-wifi-board  use the tablet's own Wi-Fi board data in place of the data
 #                     ROCKNIX ships for another device (untested, TD-002)
-# --out DIR           where to put the package (default: out/)
+# --extra-dir DIR     search recursively by name and verify bytes (repeatable)
+# --fetch-upstream    fetch remaining vendor files from the pinned commit
+# --upstream-dir DIR  use a local upstream mirror instead of the network
+# --check-coverage    report found and missing files without packaging
+# --out, --out-dir DIR  where to put the package (default: out/)
 # --work DIR          scratch space, emptied at the end (default: a new
 #                     directory in work/; vendor.img needs a few GB)
 #
@@ -46,13 +51,6 @@ if [[ $# -eq 0 ]]; then
 	usage >&2
 	exit 2
 fi
-
-for tool in python3 zstd; do
-	command -v "$tool" >/dev/null || {
-		echo "missing tool: $tool" >&2
-		exit 1
-	}
-done
 
 # -I keeps modules planted next to the inputs or in the current directory out.
 exec python3 -I "$here/lib/local_firmware_pkg.py" --repo "$repo" "$@"
